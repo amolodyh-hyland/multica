@@ -240,7 +240,7 @@ func (h *Handler) ListPublicRuntimes(w http.ResponseWriter, r *http.Request) {
 	out := publicapiv1.RuntimeListResponse{Runtimes: []publicapiv1.Runtime{}}
 	now := time.Now()
 	for _, runtime := range runtimes {
-		if uuidToString(runtime.ID) <= cursor.After || !canUseRuntimeForAgent(member, runtime) {
+		if uuidToString(runtime.ID) <= cursor.After || !h.canUseRuntimeForAgent(r, member, runtime) {
 			continue
 		}
 		if len(out.Runtimes) == limit {
@@ -271,7 +271,7 @@ func (h *Handler) GetPublicRuntime(w http.ResponseWriter, r *http.Request) {
 		publicReadFailure(w, r)
 		return
 	}
-	if !canUseRuntimeForAgent(member, runtime) {
+	if !h.canUseRuntimeForAgent(r, member, runtime) {
 		publicReadNotFound(w, r)
 		return
 	}

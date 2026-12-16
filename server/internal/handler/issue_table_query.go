@@ -38,7 +38,7 @@ func (h *Handler) beginIssueTableSnapshot(ctx context.Context) (*Handler, pgx.Tx
 	if h.TxStarter == nil {
 		return nil, nil, errors.New("transaction starter is unavailable")
 	}
-	tx, err := bindingtx.BeginReadOnly(ctx, h.TxStarter)
+	tx, err := beginIssueTableReadTx(ctx, h.TxStarter)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -46,6 +46,12 @@ func (h *Handler) beginIssueTableSnapshot(ctx context.Context) (*Handler, pgx.Tx
 	snapshot.DB = tx
 	snapshot.Queries = db.NewBinding(tx)
 	return &snapshot, tx, nil
+}
+
+// beginIssueTableReadTx begins a read-only transaction whose statements share
+// one snapshot.
+func beginIssueTableReadTx(ctx context.Context, starter txStarter) (pgx.Tx, error) {
+	return bindingtx.BeginReadOnly(ctx, starter)
 }
 
 func writeIssueTableQueryFailure(w http.ResponseWriter, r *http.Request, message string) {

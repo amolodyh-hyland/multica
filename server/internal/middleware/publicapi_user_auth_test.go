@@ -182,6 +182,35 @@ func TestPublicAPIUserPATRejectsOtherCredentialKinds(t *testing.T) {
 	}
 }
 
+func TestPublicAPIUserPATRejectsOtherScopeFamiliesAndContradictoryBindings(t *testing.T) {
+	const token = "mul_scope_family_fixture"
+	bound := pgtype.UUID{Bytes: [16]byte{2}, Valid: true}
+	for _, tc := range []struct {
+		name               string
+		scopes             []string
+		applicationBinding pgtype.UUID
+	}{
+		{"full", []string{"full"}, pgtype.UUID{}},
+		{"MCP", []string{"mcp:read"}, pgtype.UUID{}},
+		{"mixed full", []string{"issues:read", "full"}, pgtype.UUID{}},
+		{"mixed MCP", []string{"issues:read", "mcp:write"}, pgtype.UUID{}},
+		{"unknown", []string{"unknown"}, pgtype.UUID{}},
+		{"both binding columns", []string{"issues:read"}, bound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &publicAPIPATStoreStub{tokenHash: auth.HashToken(token), pat: db.PersonalAccessToken{
+				UserID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, Scopes: tc.scopes,
+				ScopeWorkspaceID: bound, WorkspaceID: tc.applicationBinding,
+			}}
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/fixture", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			PublicAPIUserPAT(store)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("other scope family reached Public API") })).ServeHTTP(response, req)
+			assertPublicAPIProblem(t, response, http.StatusForbidden, "invalid_scope_binding")
+		})
+	}
+}
+
 func TestRequirePublicAPIScopeDeniesMissingScope(t *testing.T) {
 	ctx := WithPublicAPIUserCredential(context.Background(), PublicAPIUserCredential{
 		UserID:     "00000000-0000-0000-0000-000000000001",

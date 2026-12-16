@@ -105,8 +105,13 @@ func TestBindingPrefixStandaloneWrites(t *testing.T) {
 			status := "queued"
 			if mode == "exec" {
 				status = "cancelled"
+			} else if mode == "one" {
+				status = "running"
 			}
 			taskID := f.insertWorkerTask(t, status, "comment", 1, 2)
+			if mode == "one" {
+				fx.Exec(t, `UPDATE agent SET status='idle' WHERE id=$1`, f.worker)
+			}
 			holder, err := bindingtx.Begin(ctx, f.pool, bindingtx.Workspaces(f.workspaceID))
 			if err != nil {
 				t.Fatal(err)
@@ -125,7 +130,7 @@ func TestBindingPrefixStandaloneWrites(t *testing.T) {
 				case "exec":
 					err = q.SetAgentTaskErrorIfEmpty(ctx, db.SetAgentTaskErrorIfEmptyParams{ID: taskID, Error: pgtype.Text{String: "retained work", Valid: true}})
 				case "one":
-					_, err = q.UpdateAgentStatus(ctx, db.UpdateAgentStatusParams{ID: util.MustParseUUID(f.worker), Status: "working"})
+					_, err = q.RefreshAgentStatusFromTasks(ctx, util.MustParseUUID(f.worker))
 				case "many":
 					_, err = q.CancelAgentTasksByAgent(ctx, util.MustParseUUID(f.worker))
 				}

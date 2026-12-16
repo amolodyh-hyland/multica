@@ -31,6 +31,8 @@ extraResources:
     to: LICENSE
   - from: ../../NOTICE
     to: NOTICE
+  - from: ../../packages/ee/LICENSE
+    to: packages/ee/LICENSE
 protocols:
   - name: Multica
     schemes:

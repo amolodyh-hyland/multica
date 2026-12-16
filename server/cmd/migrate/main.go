@@ -151,6 +151,53 @@ var concurrentIndexCleanups = map[string]string{
 	"593_task_knowledge_session_index":                          "idx_task_knowledge_session",
 	"589_public_delegation_identity_index":                      "public_delegation_identity_idx",
 	"588_public_delegation_id_index":                            "public_delegation_id_idx",
+	"832_activity_log_status_changed_idx":                       "idx_activity_log_status_changed",
+	"831_cli_login_code_consumed_idx":                           "idx_cli_login_code_consumed",
+	"830_cli_login_code_unredeemed_expires_idx":                 "idx_cli_login_code_unredeemed_expires",
+	"829_cli_login_code_user_idx":                               "idx_cli_login_code_user",
+	"828_cli_login_code_challenge_idx":                          "idx_cli_login_code_challenge",
+	"824_agent_active_name_unique_idx":                          "agent_workspace_active_name_unique",
+	"823_github_pr_check_run_incomplete_idx":                    "idx_github_pull_request_check_run_incomplete",
+	"822_github_pr_open_draft_idx":                              "idx_github_pull_request_open_draft",
+	"820_issue_wakeup_pr_conflicts_index":                       "idx_issue_wakeup_pr_conflicts_issue",
+	"817_lark_app_connection_workspace_idx":                     "idx_lark_app_connection_workspace",
+	"816_channel_chat_session_binding_chat_idx":                 "idx_channel_chat_session_binding_chat",
+	"815_lark_app_connection_owner_ws_idx":                      "uq_lark_app_connection_owner_ws",
+	"813_mcp_call_log_user_idx":                                 "idx_mcp_call_log_user",
+	"812_mcp_oauth_grant_user_id_idx":                           "idx_mcp_oauth_grant_user_id",
+	"811_mcp_oauth_token_user_idx":                              "idx_mcp_oauth_token_user",
+	"810_mcp_oauth_auth_code_user_idx":                          "idx_mcp_oauth_auth_code_user",
+	"809_mcp_oauth_auth_code_workspace_idx":                     "idx_mcp_oauth_auth_code_workspace",
+	"808_personal_access_token_workspace_idx":                   "idx_personal_access_token_workspace",
+	"807_mcp_call_log_ws_created_idx":                           "idx_mcp_call_log_ws_created",
+	"806_mcp_call_log_created_at_idx":                           "idx_mcp_call_log_created_at",
+	"805_mcp_call_log_ws_user_created_idx":                      "idx_mcp_call_log_ws_user_created",
+	"802_mcp_oauth_auth_code_expires_idx":                       "idx_mcp_oauth_auth_code_expires",
+	"801_mcp_oauth_token_workspace_idx":                         "idx_mcp_oauth_token_workspace",
+	"800_mcp_oauth_grant_workspace_idx":                         "idx_mcp_oauth_grant_workspace",
+	"799_mcp_oauth_grant_user_idx":                              "idx_mcp_oauth_grant_user",
+	"798_mcp_oauth_token_grant_idx":                             "idx_mcp_oauth_token_grant",
+	"797_mcp_oauth_token_hash_idx":                              "uq_mcp_oauth_token_hash",
+	"793_doc_folder_owner_idx":                                  "doc_folder_owner_private_idx",
+	"792_doc_owner_idx":                                         "doc_owner_private_idx",
+	"789_agent_task_queue_agent_active_index":                   "idx_agent_task_queue_agent_active",
+	"788_issue_notify_cursor_workspace_idx":                     "idx_issue_notify_cursor_workspace_id",
+	"787_issue_notify_cursor_pending_idx":                       "idx_issue_notify_cursor_pending_since",
+	"784_project_folder_parent_name_idx":                        "uq_project_folder_parent_name",
+	"780_comment_issue_pinned_idx":                              "comment_issue_pinned_idx",
+	"778_chat_pinned_agent_user_idx":                            "idx_chat_pinned_agent_user",
+	"777_plugin_storage_user_scope_idx":                         "idx_plugin_storage_user_scope",
+	"776_member_search_access_user_idx":                         "idx_member_search_access_user",
+	"775_notification_preference_user_idx":                      "idx_notification_preference_user",
+	"774_pinned_item_user_idx":                                  "idx_pinned_item_user",
+	"773_issue_unread_user_idx":                                 "idx_issue_unread_user",
+	"772_cloud_agent_connection_owner_idx":                      "idx_cloud_agent_connection_owner",
+	"771_daemon_token_owner_idx":                                "idx_daemon_token_owner",
+	"770_task_token_user_idx":                                   "idx_task_token_user",
+	"767_agent_task_queue_cancelled_by_idx":                     "idx_agent_task_queue_cancelled_by",
+	"766_account_deletion_due_idx":                              "idx_account_deletion_due",
+	"765_account_deletion_user_idx":                             "uq_account_deletion_user",
+	"758_verification_code_lockout_email_idx":                   "uq_verification_code_lockout_email",
 	"753_agent_task_queue_doc_idx":                              "idx_agent_task_queue_doc",
 	"749_app_tool_call_quota_period_scope_idx":                  "uq_app_tool_call_quota_period_scope",
 	"751_app_tool_call_workspace_metered_idx":                   "idx_app_tool_call_workspace_metered",
@@ -454,6 +501,8 @@ var concurrentIndexCleanups = map[string]string{
 // the retry, while a bare CREATE would stay wedged on "already exists"; both
 // cases need direction-specific cleanup before the rollback can retry safely.
 var concurrentDownIndexCleanups = map[string]string{
+	"826_agent_name_unique_rollback_idx":                    "agent_workspace_name_unique",
+	"785_project_folder_drop_workspace_name_idx":            "uq_project_folder_workspace_name",
 	"740_task_usage_hourly_drop_legacy_key":                 "uq_task_usage_hourly_key",
 	"741_task_usage_hourly_dirty_drop_legacy_key":           "uq_task_usage_hourly_dirty_key",
 	"730_drop_remote_app_connection_owner_idx":              "uq_remote_app_connection_owner",
@@ -507,6 +556,7 @@ var preRollbackHooks = func() map[string]preMigrationHook {
 		hooks[version] = ensureSourceContextRollbackSafe
 	}
 	hooks["430_channel_outbound_message_binding_index"] = refuseChannelChatRouteHistoryRollback
+	hooks["795_personal_access_token_scopes"] = refusePublicAPIPATScopesRollback
 	return hooks
 }()
 
@@ -607,6 +657,27 @@ func ensureSourceContextRollbackSafe(ctx context.Context, pool *pgxpool.Pool) er
 	}
 	if dataExists {
 		return errors.New("cannot roll back issue source context while captured data or stored objects still exist; remove source-context captures and their stored objects through application cleanup, then retry")
+	}
+	return nil
+}
+
+func refusePublicAPIPATScopesRollback(ctx context.Context, pool *pgxpool.Pool) error {
+	return refusePublicAPIPATScopesRollbackWith(ctx, pool)
+}
+
+func refusePublicAPIPATScopesRollbackWith(ctx context.Context, conn interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) error {
+	var forkOwnsScopes bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_attribute
+		WHERE attrelid = to_regclass('personal_access_token')
+		  AND attname = 'scope_workspace_id' AND attnum > 0 AND NOT attisdropped
+	)`).Scan(&forkOwnsScopes); err != nil {
+		return fmt.Errorf("inspect Public API token scope ownership: %w", err)
+	}
+	if forkOwnsScopes {
+		return errors.New("cannot roll back personal access token scopes while the member Public API owns the scopes column; use a reviewed data-preserving transition")
 	}
 	return nil
 }

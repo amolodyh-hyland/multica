@@ -265,7 +265,7 @@ func TestPublicDelegationCancelRaces(t *testing.T) {
 				<-start
 				var err error
 				if mode == "dispatch" {
-					_, err = testHandler.Queries.ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{AgentID: parseUUID(input.AgentID), RuntimeID: parseUUID(input.ExpectedRuntimeID), PrepareLeaseSecs: 60, RuntimeStaleSecs: 300})
+					_, err = testHandler.Queries.ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{AgentID: parseUUID(input.AgentID), RuntimeID: parseUUID(input.ExpectedRuntimeID), PrepareLeaseSecs: 60})
 				} else {
 					_, err = testHandler.Queries.CompleteAgentTask(context.Background(), db.CompleteAgentTaskParams{ID: parseUUID(accepted.TaskID), Result: []byte(`{}`)})
 				}
@@ -458,7 +458,7 @@ func TestPublicDelegationExecutionTransitions(t *testing.T) {
 		}
 	}
 	assertStatus("queued")
-	task, err := testHandler.Queries.ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{AgentID: parseUUID(input.AgentID), RuntimeID: parseUUID(input.ExpectedRuntimeID), PrepareLeaseSecs: 60, RuntimeStaleSecs: 300})
+	task, err := testHandler.Queries.ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{AgentID: parseUUID(input.AgentID), RuntimeID: parseUUID(input.ExpectedRuntimeID), PrepareLeaseSecs: 60})
 	if err != nil || task.ID != parseUUID(accepted.TaskID) {
 		t.Fatalf("claim: %v", err)
 	}

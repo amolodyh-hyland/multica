@@ -78,10 +78,8 @@ const (
 )
 
 // ErrNotSessionToken is returned when a refresh path is handed something
-// without verified interactive-session provenance. PATs (mul_), agent task
-// tokens (mat_), cloud-node PATs (mcn_), and unmarked JWTs can authenticate on
-// their respective paths but must never be exchanged for an interactive
-// session.
+// without verified interactive-session provenance. PATs, agent task tokens,
+// and unmarked JWTs must never be exchanged for an interactive session.
 var ErrNotSessionToken = errors.New("not an interactive session token")
 
 // AuthRenewThreshold is the remaining lifetime at or below which a session

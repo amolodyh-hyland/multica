@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -44,16 +45,57 @@ func TestPATCache_NilSafe(t *testing.T) {
 	var c *PATCache // nil
 	ctx := context.Background()
 
-	if v, ok := c.Get(ctx, "any-hash"); ok || v.UserID != "" {
+	if v, ok := c.GetEntry(ctx, "any-hash"); ok || v.UserID != "" {
 		t.Fatalf("nil cache must miss; got (%+v, %v)", v, ok)
 	}
-	c.Set(ctx, "any-hash", PATCacheEntry{UserID: "user-1"}, AuthCacheTTL) // no panic
-	c.Invalidate(ctx, "any-hash")                                         // no panic
+	c.SetEntry(ctx, "any-hash", CachedPAT{UserID: "user-1"}, AuthCacheTTL) // no panic
+	c.Invalidate(ctx, "any-hash")                                          // no panic
 }
 
 func TestNewPATCache_NilRedisReturnsNil(t *testing.T) {
 	if c := NewPATCache(nil); c != nil {
 		t.Fatalf("NewPATCache(nil) must return nil, got %#v", c)
+	}
+}
+
+func TestPATCachePreservesBothScopeFamiliesAndRevokeWins(t *testing.T) {
+	rdb := newRedisTestClient(t)
+	c := NewPATCache(rdb)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		entry CachedPAT
+	}{
+		{"public", CachedPAT{UserID: "user", TokenID: "public-token", TokenName: "Public", TokenPrefix: "mul_public", Scopes: []string{"issues:read"}, ScopeWorkspaceID: "public-workspace"}},
+		{"MCP", CachedPAT{UserID: "user", TokenID: "mcp-token", TokenName: "MCP", TokenPrefix: "mul_mcp", Scopes: []string{"mcp:read"}, WorkspaceID: "mcp-workspace"}},
+		{"full", CachedPAT{UserID: "user", TokenID: "full-token", Scopes: []string{"full"}, WorkspaceID: "full-workspace"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.SetEntry(ctx, tc.name, tc.entry, AuthCacheTTL)
+			if got, ok := c.GetEntry(ctx, tc.name); !ok || !reflect.DeepEqual(got, tc.entry) {
+				t.Fatalf("metadata=%+v hit=%t, want %+v", got, ok, tc.entry)
+			}
+			c.Invalidate(ctx, tc.name)
+			c.SetEntry(ctx, tc.name, tc.entry, AuthCacheTTL)
+			if got, ok := c.GetEntry(ctx, tc.name); ok {
+				t.Fatalf("late fill resurrected revoked token: %+v", got)
+			}
+		})
+	}
+	for name, raw := range map[string]string{
+		"public missing binding": `{"u":"user","s":["issues:read"]}`,
+		"both bindings":          `{"u":"user","s":["issues:read"],"sw":"public","w":"application"}`,
+		"mixed scopes":           `{"u":"user","s":["full","issues:read"],"sw":"public"}`,
+		"old fork JSON":          `{"user_id":"user","scopes":["issues:read"],"scope_workspace_id":"public"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := rdb.Set(ctx, patCacheKey(name), raw, AuthCacheTTL).Err(); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := c.GetEntry(ctx, name); ok {
+				t.Fatalf("incomplete/malformed metadata admitted: %+v", got)
+			}
+		})
 	}
 }
 
@@ -69,9 +111,9 @@ func TestPATCache_SetGetInvalidate(t *testing.T) {
 		t.Fatal("expected miss before set")
 	}
 
-	want := PATCacheEntry{UserID: "user-A", Scopes: []string{"issues:read"}, ScopeWorkspaceID: "workspace-A"}
-	c.Set(ctx, "hash-A", want, AuthCacheTTL)
-	if v, ok := c.Get(ctx, "hash-A"); !ok || v.UserID != want.UserID || len(v.Scopes) != 1 || v.Scopes[0] != want.Scopes[0] || v.ScopeWorkspaceID != want.ScopeWorkspaceID {
+	want := CachedPAT{UserID: "user-A", Scopes: []string{"issues:read"}, ScopeWorkspaceID: "workspace-A"}
+	c.SetEntry(ctx, "hash-A", want, AuthCacheTTL)
+	if v, ok := c.GetEntry(ctx, "hash-A"); !ok || v.UserID != want.UserID || len(v.Scopes) != 1 || v.Scopes[0] != want.Scopes[0] || v.ScopeWorkspaceID != want.ScopeWorkspaceID {
 		t.Fatalf("expected hit %+v, got (%+v, %v)", want, v, ok)
 	}
 
@@ -93,6 +135,63 @@ func TestPATCacheTreatsLegacyUserIDValuesAsMisses(t *testing.T) {
 	}
 }
 
+// A lookup that read the token before its revocation committed must not
+// re-cache it after Invalidate, whichever write lands first.
+func TestPATCache_StaleFillCannotOutliveInvalidate(t *testing.T) {
+	rdb := newRedisTestClient(t)
+	c := NewPATCache(rdb)
+	ctx := context.Background()
+
+	// The stale fill lands after the revocation.
+	c.Invalidate(ctx, "hash-A")
+	c.Set(ctx, "hash-A", "user-A", AuthCacheTTL)
+	if v, ok := c.Get(ctx, "hash-A"); ok {
+		t.Fatalf("a fill after Invalidate must not re-cache the token, got %q", v)
+	}
+
+	// The stale fill lands before the revocation.
+	c.Set(ctx, "hash-B", "user-B", AuthCacheTTL)
+	c.Invalidate(ctx, "hash-B")
+	if v, ok := c.Get(ctx, "hash-B"); ok {
+		t.Fatalf("Invalidate must replace an earlier fill, got %q", v)
+	}
+
+	ttl, err := rdb.TTL(ctx, patCacheKey("hash-A")).Result()
+	if err != nil {
+		t.Fatalf("TTL: %v", err)
+	}
+	if ttl <= 0 || ttl > AuthCacheTTL+time.Second {
+		t.Fatalf("revoked marker TTL = %v, want ~%v", ttl, AuthCacheTTL)
+	}
+}
+
+// Servers still on v1 return any present v1 value as the token's user id, so
+// the revoked marker must stay out of v1 keys, and Invalidate must clear the
+// v1 entry those servers filled.
+func TestPATCache_InvalidateClearsLegacyKeyWithoutWritingIt(t *testing.T) {
+	rdb := newRedisTestClient(t)
+	c := NewPATCache(rdb)
+	ctx := context.Background()
+
+	legacy := legacyPATCacheKey("hash-A")
+	if err := rdb.Set(ctx, legacy, "user-A", AuthCacheTTL).Err(); err != nil {
+		t.Fatalf("seed legacy key: %v", err)
+	}
+	c.Invalidate(ctx, "hash-A")
+	if n, err := rdb.Exists(ctx, legacy).Result(); err != nil || n != 0 {
+		t.Fatalf("legacy key exists = %d (err %v), want deleted", n, err)
+	}
+
+	c.Invalidate(ctx, "hash-B")
+	if n, err := rdb.Exists(ctx, legacyPATCacheKey("hash-B")).Result(); err != nil || n != 0 {
+		t.Fatalf("Invalidate wrote a legacy key (exists = %d, err %v)", n, err)
+	}
+	c.Set(ctx, "hash-C", "user-C", AuthCacheTTL)
+	if n, err := rdb.Exists(ctx, legacyPATCacheKey("hash-C")).Result(); err != nil || n != 0 {
+		t.Fatalf("Set wrote a legacy key (exists = %d, err %v)", n, err)
+	}
+}
+
 // TestPATCache_TTL pins the contract that entries expire on AuthCacheTTL so
 // the auth middleware refreshes last_used_at at most once per window.
 //
@@ -107,7 +206,7 @@ func TestPATCache_TTL(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	c.Set(ctx, "hash-T", PATCacheEntry{UserID: "user-T"}, AuthCacheTTL)
+	c.SetEntry(ctx, "hash-T", CachedPAT{UserID: "user-T"}, AuthCacheTTL)
 	ttl, err := rdb.TTL(ctx, patCacheKey("hash-T")).Result()
 	if err != nil {
 		t.Fatalf("TTL: %v", err)
@@ -161,7 +260,7 @@ func TestPATCache_Set_RespectsClampedTTL(t *testing.T) {
 
 	// Cache with a 5s TTL — what TTLForExpiry would return for a token
 	// expiring 5s from now.
-	c.Set(ctx, "hash-short", PATCacheEntry{UserID: "user-short"}, 5*time.Second)
+	c.SetEntry(ctx, "hash-short", CachedPAT{UserID: "user-short"}, 5*time.Second)
 	ttl, err := rdb.TTL(ctx, patCacheKey("hash-short")).Result()
 	if err != nil {
 		t.Fatalf("TTL: %v", err)
@@ -172,11 +271,11 @@ func TestPATCache_Set_RespectsClampedTTL(t *testing.T) {
 
 	// Zero / negative TTL must skip caching entirely (already-expired
 	// token's TOCTOU-safe path).
-	c.Set(ctx, "hash-zero", PATCacheEntry{UserID: "user-zero"}, 0)
+	c.SetEntry(ctx, "hash-zero", CachedPAT{UserID: "user-zero"}, 0)
 	if _, ok := c.Get(ctx, "hash-zero"); ok {
 		t.Fatal("zero-TTL Set must not cache")
 	}
-	c.Set(ctx, "hash-neg", PATCacheEntry{UserID: "user-neg"}, -time.Second)
+	c.SetEntry(ctx, "hash-neg", CachedPAT{UserID: "user-neg"}, -time.Second)
 	if _, ok := c.Get(ctx, "hash-neg"); ok {
 		t.Fatal("negative-TTL Set must not cache")
 	}

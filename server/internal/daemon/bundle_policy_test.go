@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,38 @@ func bundleTestTask() Task {
 	return Task{ID: "task", RuntimeID: "runtime", WorkspaceID: "workspace", DelegationID: "delegation", Agent: &AgentData{
 		RuntimeConfig: json.RawMessage(`{"local_directory_mode":"none","permission_mode":"read_only"}`),
 	}}
+}
+
+func TestBundleReadOnlyMaintenanceAndCredentialsRefusedBeforeAccess(t *testing.T) {
+	d := &Daemon{cfg: Config{BundleReadOnly: true}}
+	for _, tc := range []struct {
+		name    string
+		method  string
+		handler http.HandlerFunc
+	}{
+		{"gc", http.MethodPost, d.gcHandler()},
+		{"disk usage", http.MethodGet, d.diskUsageHandler()},
+		{"storage clean", http.MethodPost, d.storageCleanHandler()},
+		{"git credential", http.MethodPost, d.gitCredentialHandler()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			tc.handler(response, httptest.NewRequest(tc.method, "/", strings.NewReader("invalid body")))
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want forbidden", response.Code)
+			}
+		})
+	}
+}
+
+func TestBundleReadOnlyDoesNotInspectOrInstallOptionalCLITools(t *testing.T) {
+	// The installer has no executable, filesystem or network adapters: calling
+	// it would panic rather than inspect the host or download a tool.
+	d := &Daemon{cfg: Config{BundleReadOnly: true}, larkCLIInstaller: &larkCLIInstaller{}}
+	if tools := d.snapshotCLITools(context.Background()); len(tools) != 0 {
+		t.Fatalf("restricted tool inventory = %v, want empty", tools)
+	}
+	d.ensureLarkCLIAndReport(context.Background(), "runtime")
 }
 
 func TestBundleNoNativeCatalogBeforePreflight(t *testing.T) {
@@ -91,6 +124,7 @@ func TestBundleReadOnlyTaskPolicy(t *testing.T) {
 		{"connected app metadata", func(task *Task) {
 			task.ConnectedApps = []runtimeapps.ConnectedApp{{Provider: "composio", ServerName: "multica-apps", ToolkitSlug: "github", AccountScope: "personal", Level: "confirm_writes"}}
 		}},
+		{"connected app token", func(task *Task) { task.AppsGatewayToken = "synthetic-token" }},
 		{"connected app gateway", func(task *Task) {
 			task.Agent.McpConfig = json.RawMessage(`{"mcpServers":{"multica-apps":{"url":"https://fixture.invalid/mcp","headers":{"Authorization":"Bearer fixture"}}}}`)
 		}},

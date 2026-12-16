@@ -100,6 +100,11 @@ func PublicAPIUserPAT(queries publicAPIPATQueryer) func(http.Handler) http.Handl
 				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "workspace_binding_required", "this scoped PAT is not bound to a workspace")
 				return
 			}
+			family, scopeErr := auth.ClassifyPATScopes(pat.Scopes)
+			if scopeErr != nil || family != auth.PATScopeFamilyPublicAPI || auth.ValidatePATBinding(pat.Scopes, util.UUIDToString(pat.ScopeWorkspaceID), util.UUIDToString(pat.WorkspaceID)) != nil {
+				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "invalid_scope_binding", "the token has invalid Public API scopes or workspace bindings")
+				return
+			}
 
 			credential := PublicAPIUserCredential{
 				UserID:      userID,

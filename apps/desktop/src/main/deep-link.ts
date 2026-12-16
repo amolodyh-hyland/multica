@@ -25,7 +25,7 @@ export const PROTOCOL = "multica";
 
 export type DeepLink =
   /** `multica://auth/callback?token=<jwt>` — web login handing a session back. */
-  | { kind: "auth-token"; token: string }
+  | { kind: "auth-token"; token: string; nonce: string | null }
   /** `multica://invite/<invitationId>` — "Open in desktop app" on the web invite page. */
   | { kind: "invite"; invitationId: string }
   | { kind: "web-issue" | "web-chat"; url: string }
@@ -77,7 +77,7 @@ export function parseDeepLink(url: string): DeepLink | null {
 
   if (host === "auth" && segments.length === 1 && segments[0] === "callback") {
     const token = parsed.searchParams.get("token");
-    return token ? { kind: "auth-token", token } : null;
+    return token ? { kind: "auth-token", token, nonce: parsed.searchParams.get("nonce") } : null;
   }
 
   if (host === "invite") {
