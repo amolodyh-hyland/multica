@@ -3233,6 +3233,18 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 	if !d.cfg.BundleReadOnly {
 		profileSig = d.appendProfileRuntimes(ctx, workspaceID, &runtimes, &failedProfiles)
 	}
+	if d.cfg.AllowedProviders != nil {
+		allowed := runtimes[:0]
+		for _, rt := range runtimes {
+			if d.providerAllowed(rt["type"]) {
+				allowed = append(allowed, rt)
+			} else {
+				d.logger.Warn("skip runtime: provider not in allowlist",
+					"workspace_id", workspaceID, "type", rt["type"], "profile_id", rt["profile_id"])
+			}
+		}
+		runtimes = allowed
+	}
 
 	if len(runtimes) == 0 && len(failedProfiles) == 0 {
 		// profileSig is still meaningful even when nothing resolves: the
@@ -3369,6 +3381,18 @@ func (d *Daemon) appendProfileRuntimes(ctx context.Context, workspaceID string, 
 				"profile_id":   profile.ID,
 				"command_name": profile.CommandName,
 				"reason":       reason,
+			})
+			continue
+		}
+		// Decide policy before resolving, probing, or recording the command so a
+		// disallowed profile's executable never runs on this host.
+		if !d.providerAllowed(runtimeType) {
+			d.logger.Warn("skip custom runtime profile: provider not in allowlist",
+				"workspace_id", workspaceID, "profile_id", profile.ID, "runtime_type", runtimeType)
+			*failedProfiles = append(*failedProfiles, map[string]string{
+				"profile_id":   profile.ID,
+				"command_name": profile.CommandName,
+				"reason":       "provider not allowed by daemon policy: " + runtimeType,
 			})
 			continue
 		}
@@ -6595,6 +6619,10 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		return
 	}
 	provider := rt.Provider
+	if err := d.validateAllowedProvider(provider); err != nil {
+		d.reportTaskResult(ctx, task.ID, TaskResult{Status: "failed", Comment: err.Error()}, d.logger)
+		return
+	}
 	if d.cfg.BundleReadOnly {
 		if err := d.validateBundleTask(task, provider); err != nil {
 			d.reportTaskResult(ctx, task.ID, TaskResult{Status: "failed", Comment: err.Error()}, d.logger)
@@ -8954,6 +8982,9 @@ func qualifyTaskModel(
 }
 
 func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot int, taskLog *slog.Logger) (taskResult TaskResult, returnErr error) {
+	if err := d.validateAllowedProvider(provider); err != nil {
+		return TaskResult{}, err
+	}
 	if d.cfg.BundleReadOnly {
 		if err := d.validateBundleTask(task, provider); err != nil {
 			return TaskResult{}, err

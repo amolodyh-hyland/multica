@@ -173,6 +173,7 @@ type Config struct {
 	GCTaskTempLegacyTTL            time.Duration         // reclaim a per-task temp dir (<temp base>/multica-task-*) that carries no execution lock — i.e. left by a daemon predating the lock — once nothing inside it has been touched for this long. Dirs that DO carry the lock are reclaimed on liveness, never on age, so this knob does not apply to them. Neither does it reclaim a dir holding no task content — an old empty leftover, or a shell left by a daemon that died between creating the dir and publishing its lock — because holding no content is exactly what a dir currently being published looks like (default: 0, disabled — see DefaultGCTaskTempLegacyTTL)
 	BundleReadOnly                 bool
 	BundleWorkspaceID              string
+	AllowedProviders               map[string]bool // nil unless MULTICA_DAEMON_ALLOWED_PROVIDERS is set
 	RuntimePinned                  bool
 	LocalControlToken              string        `json:"-"`
 	AutoUpdateEnabled              bool          // periodically check for a newer CLI release and self-update when idle (default: true on Multica Cloud, false on self-host)
@@ -322,7 +323,20 @@ func LoadConfig(overrides Overrides) (Config, error) {
 
 	// Discover installed agent CLIs. Extracted so the periodic workspace sync
 	// can re-run the same discovery on a live daemon (MUL-5439).
-	agents := probeAgentCLIs()
+	var allowedProviders map[string]bool
+	if value, set := os.LookupEnv(allowedProvidersEnv); set {
+		allowedProviders, err = parseAllowedProviders(value)
+		if err != nil {
+			return Config{}, err
+		}
+	}
+	agents, droppedAgents := filterAllowedAgents(probeAgentCLIs(), allowedProviders)
+	if len(droppedAgents) > 0 {
+		slog.Info("agent CLI not in provider allowlist; skipping", "providers", droppedAgents)
+	}
+	if len(agents) == 0 && allowedProviders != nil && !overrides.AllowNoAgents {
+		return Config{}, fmt.Errorf("no allowed agent CLI found: install one of the providers in %s", allowedProvidersEnv)
+	}
 	if len(agents) == 0 && !overrides.AllowNoAgents {
 		return Config{}, fmt.Errorf("no agent CLI found: install claude, codebuddy, codearts, codex, copilot, opencode, deveco, openclaw, hermes, pi, omp, cursor-agent, kimi, reasonix, dsh, kiro-cli, agy, qodercli, qoderclicn, traecli, grok, qwen, qwenpaw, droid, amp, mcode, muse, devin, dim, zeroclaw, or zcode and ensure it is on PATH")
 	}
@@ -773,6 +787,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		RuntimeName:                     runtimeName,
 		Profile:                         profile,
 		Agents:                          agents,
+		AllowedProviders:                allowedProviders,
 		WorkspacesRoot:                  workspacesRoot,
 		GCEnabled:                       gcEnabled,
 		GCInterval:                      gcInterval,
