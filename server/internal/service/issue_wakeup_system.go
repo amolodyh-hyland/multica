@@ -430,7 +430,10 @@ func (s *IssueWakeupService) dispatchSystem(ctx context.Context, prev db.IssueWa
 		if err != nil {
 			return err
 		}
-		overlay = s.Tasks.buildRuntimeMCPOverlay(ctx, preparedAttr.UserID, target.Agent)
+		overlay, err = s.Tasks.buildRuntimeMCPOverlay(ctx, preparedAttr.UserID, target.Agent)
+		if err != nil {
+			return err
+		}
 	}
 	headSHA := s.Tasks.ResolveIssueReviewSHAParam(ctx, prev.IssueID)
 	tx, err := bindingtx.Begin(ctx, s.Tasks.TxStarter, bindingtx.Workspaces(prev.WorkspaceID))

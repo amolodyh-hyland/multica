@@ -3,7 +3,10 @@ package middleware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -256,6 +259,10 @@ func buildMiddlewareWithErrorWriter(queries workspaceQueryer, resolve workspaceR
 					return
 				}
 			}
+			if pat, ok := PersonalAccessTokenFromContext(r.Context()); ok && pat.WorkspaceID != "" && workspaceID != pat.WorkspaceID {
+				writeError(w, http.StatusForbidden, "token is bound to a different workspace")
+				return
+			}
 
 			userID := r.Header.Get("X-User-ID")
 			if credential, ok := PublicAPIUserCredentialFromContext(r.Context()); ok {
@@ -288,6 +295,16 @@ func buildMiddlewareWithErrorWriter(queries workspaceQueryer, resolve workspaceR
 				write(w, r, http.StatusNotFound, "workspace not found")
 				return
 			}
+			ownRole := member.Role
+			member, err = CapMachineRole(r.Context(), queries, member)
+			if errors.Is(err, ErrTaskRunPersonNotMember) {
+				writeError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to resolve workspace role")
+				return
+			}
 			if member.Role == "guest" && !GuestMayRequest(r) {
 				RefuseGuest(w, r)
 				return
@@ -302,6 +319,10 @@ func buildMiddlewareWithErrorWriter(queries workspaceQueryer, resolve workspaceR
 					}
 				}
 				if !allowed {
+					if slices.Contains(roles, ownRole) {
+						write(w, r, http.StatusForbidden, cappedRoleMessage(member.Role, roles))
+						return
+					}
 					write(w, r, http.StatusForbidden, "insufficient permissions")
 					return
 				}
@@ -311,4 +332,11 @@ func buildMiddlewareWithErrorWriter(queries workspaceQueryer, resolve workspaceR
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// cappedRoleMessage explains a refusal caused by the machine-credential cap
+// rather than the account's own role, so an agent can tell its user who has to
+// act instead of retrying.
+func cappedRoleMessage(cappedRole string, required []string) string {
+	return fmt.Sprintf("this agent run is limited to the %s role: a run takes the lowest workspace role among the people behind it (the runtime owner, the agent owner and whoever triggered it), and a run no person triggered is limited to member. This action needs %s; ask someone with that role to do it directly in Multica", cappedRole, strings.Join(required, " or "))
 }

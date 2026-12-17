@@ -30,14 +30,17 @@ const PATRenewThreshold = 7 * 24 * time.Hour
 const PATRenewExtension = 90 * 24 * time.Hour
 
 type PersonalAccessTokenResponse struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Prefix      string   `json:"token_prefix"`
-	ExpiresAt   *string  `json:"expires_at"`
-	LastUsedAt  *string  `json:"last_used_at"`
-	CreatedAt   string   `json:"created_at"`
-	Scopes      []string `json:"scopes"`
-	WorkspaceID string   `json:"workspace_id,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Prefix            string   `json:"token_prefix"`
+	Scopes            []string `json:"scopes"`
+	WorkspaceID       *string  `json:"workspace_id,omitempty"`
+	WorkspaceSlug     *string  `json:"workspace_slug,omitempty"`
+	WorkspaceName     *string  `json:"workspace_name,omitempty"`
+	ExpiresAt         *string  `json:"expires_at"`
+	LastUsedAt        *string  `json:"last_used_at"`
+	CreatedAt         string   `json:"created_at"`
+	applicationScopes bool
 }
 
 type CreatePATResponse struct {
@@ -45,27 +48,62 @@ type CreatePATResponse struct {
 	Token string `json:"token"`
 }
 
-func patToResponse(pat db.PersonalAccessToken) PersonalAccessTokenResponse {
-	response := PersonalAccessTokenResponse{
-		ID:         uuidToString(pat.ID),
-		Name:       pat.Name,
-		Prefix:     pat.TokenPrefix,
-		ExpiresAt:  timestampToPtr(pat.ExpiresAt),
-		LastUsedAt: timestampToPtr(pat.LastUsedAt),
-		CreatedAt:  timestampToString(pat.CreatedAt),
-		Scopes:     append([]string{}, pat.Scopes...),
+func (r PersonalAccessTokenResponse) MarshalJSON() ([]byte, error) {
+	return r.marshal(nil)
+}
+
+func (r CreatePATResponse) MarshalJSON() ([]byte, error) {
+	return r.PersonalAccessTokenResponse.marshal(&r.Token)
+}
+
+func (r PersonalAccessTokenResponse) marshal(token *string) ([]byte, error) {
+	type fields PersonalAccessTokenResponse
+	// A nil outer pointer omits the legacy field; a pointer to a nil value
+	// emits the explicit null used by full/MCP tokens.
+	var workspace **string
+	if r.WorkspaceID != nil || r.applicationScopes {
+		workspace = &r.WorkspaceID
 	}
-	if pat.ScopeWorkspaceID.Valid {
-		response.WorkspaceID = uuidToString(pat.ScopeWorkspaceID)
+	return json.Marshal(struct {
+		fields
+		WorkspaceID **string `json:"workspace_id,omitempty"`
+		Token       *string  `json:"token,omitempty"`
+	}{fields(r), workspace, token})
+}
+
+type patWorkspaceMeta struct {
+	Slug string
+	Name string
+}
+
+func patToResponse(pat db.PersonalAccessToken, wsByID map[string]patWorkspaceMeta) PersonalAccessTokenResponse {
+	family, _ := auth.ClassifyPATScopes(pat.Scopes)
+	workspace := pat.WorkspaceID
+	if family != auth.PATScopeFamilyApplication && pat.ScopeWorkspaceID.Valid {
+		workspace = pat.ScopeWorkspaceID
 	}
-	return response
+	resp := PersonalAccessTokenResponse{
+		ID: uuidToString(pat.ID), Name: pat.Name, Prefix: pat.TokenPrefix,
+		Scopes:      append([]string{}, pat.Scopes...),
+		WorkspaceID: uuidToPtr(workspace),
+		ExpiresAt:   timestampToPtr(pat.ExpiresAt),
+		LastUsedAt:  timestampToPtr(pat.LastUsedAt), CreatedAt: timestampToString(pat.CreatedAt),
+		applicationScopes: family == auth.PATScopeFamilyApplication,
+	}
+	if resp.WorkspaceID != nil {
+		if ws, ok := wsByID[*resp.WorkspaceID]; ok {
+			slug, name := ws.Slug, ws.Name
+			resp.WorkspaceSlug, resp.WorkspaceName = &slug, &name
+		}
+	}
+	return resp
 }
 
 type CreatePATRequest struct {
 	Name          string   `json:"name"`
 	ExpiresInDays *int     `json:"expires_in_days"`
-	Scopes        []string `json:"scopes"`
-	WorkspaceID   string   `json:"workspace_id"`
+	Scopes        []string `json:"scopes,omitempty"`
+	WorkspaceID   *string  `json:"workspace_id,omitempty"`
 }
 
 // CreatePersonalAccessToken mints a PAT for the caller. Machine credentials
@@ -82,13 +120,17 @@ func (h *Handler) CreatePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 		publicapiv1.WriteProblem(w, r, http.StatusForbidden, "pat_issuer_not_allowed", "this credential cannot issue personal access tokens")
 		return
 	}
-	if credential.Kind == middleware.AuthCredentialPersonalAccess && len(credential.Scopes) > 0 {
+	if credential.Kind == middleware.AuthCredentialPersonalAccess && (credential.ScopeWorkspaceID != "" || !auth.PATAllowsREST(credential.Scopes)) {
 		publicapiv1.WriteProblem(w, r, http.StatusForbidden, "public_api_credential_only", "scoped PATs cannot issue personal access tokens")
 		return
 	}
 
 	if isMachineCredentialActor(r) {
-		writeError(w, http.StatusForbidden, "this endpoint is only available to human actors")
+		writeError(w, http.StatusForbidden, humanActorOnlyMessage)
+		return
+	}
+	if pat, ok := middleware.PersonalAccessTokenFromContext(r.Context()); ok && pat.WorkspaceID != "" {
+		writeError(w, http.StatusForbidden, "workspace-scoped tokens cannot create new personal access tokens")
 		return
 	}
 	userID, ok := requireUserID(w, r)
@@ -105,37 +147,65 @@ func (h *Handler) CreatePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	scopes, err := publicapiv1.ValidateUserScopes(req.Scopes)
+	family, err := auth.ClassifyPATScopes(req.Scopes)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var scopeWorkspaceID pgtype.UUID
-	if len(scopes) > 0 {
-		if strings.TrimSpace(req.WorkspaceID) == "" {
-			publicapiv1.WriteProblem(w, r, http.StatusBadRequest, "workspace_id_required", "workspace_id is required when creating a scoped PAT")
-			return
-		}
-		var workspaceOK bool
-		scopeWorkspaceID, workspaceOK = parseUUIDOrBadRequest(w, req.WorkspaceID, "workspace_id")
-		if !workspaceOK {
+	var scopes []string
+	if family == auth.PATScopeFamilyPublicAPI {
+		scopes, err = publicapiv1.ValidateUserScopes(req.Scopes)
+	} else {
+		scopes, err = auth.NormalizePATScopes(req.Scopes)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	workspaceID := ""
+	if req.WorkspaceID != nil {
+		workspaceID = strings.TrimSpace(*req.WorkspaceID)
+	}
+	if family == auth.PATScopeFamilyPublicAPI && workspaceID == "" {
+		publicapiv1.WriteProblem(w, r, http.StatusBadRequest, "workspace_id_required", "workspace_id is required when creating a scoped PAT")
+		return
+	}
+	var scopeWorkspaceID, boundWorkspaceID pgtype.UUID
+	wsByID := map[string]patWorkspaceMeta{}
+	if workspaceID != "" {
+		wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
+		if !ok {
 			return
 		}
 		member, err := h.Queries.GetMemberByUserAndWorkspace(r.Context(), db.GetMemberByUserAndWorkspaceParams{
-			UserID:      parseUUID(userID),
-			WorkspaceID: scopeWorkspaceID,
+			UserID: parseUUID(userID), WorkspaceID: wsUUID,
 		})
 		if err != nil {
-			publicapiv1.WriteProblem(w, r, http.StatusNotFound, "not_found", "workspace membership not found")
+			if family == auth.PATScopeFamilyPublicAPI {
+				publicapiv1.WriteProblem(w, r, http.StatusNotFound, "not_found", "workspace membership not found")
+			} else if errors.Is(err, pgx.ErrNoRows) {
+				writeError(w, http.StatusForbidden, "you are not a member of the requested workspace")
+			} else {
+				writeError(w, http.StatusInternalServerError, "failed to verify workspace membership")
+			}
 			return
 		}
-		scopes, err = publicapiv1.ValidateUserScopesForRole(scopes, member.Role)
-		if err != nil {
-			publicapiv1.WriteProblem(w, r, http.StatusForbidden, "scope_not_permitted_for_role", err.Error())
-			return
+		if family == auth.PATScopeFamilyPublicAPI {
+			scopes, err = publicapiv1.ValidateUserScopesForRole(scopes, member.Role)
+			if err != nil {
+				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "scope_not_permitted_for_role", err.Error())
+				return
+			}
+			scopeWorkspaceID = wsUUID
+		} else {
+			boundWorkspaceID = wsUUID
 		}
-	} else if strings.TrimSpace(req.WorkspaceID) != "" {
-		publicapiv1.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "workspace_id requires at least one Public API scope")
+		if ws, err := h.Queries.GetWorkspace(r.Context(), wsUUID); err == nil {
+			wsByID[uuidToString(ws.ID)] = patWorkspaceMeta{Slug: ws.Slug, Name: ws.Name}
+		}
+	}
+	if err := auth.ValidatePATBinding(scopes, uuidToString(scopeWorkspaceID), uuidToString(boundWorkspaceID)); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -166,6 +236,7 @@ func (h *Handler) CreatePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 		ExpiresAt:        expiresAt,
 		Scopes:           scopes,
 		ScopeWorkspaceID: scopeWorkspaceID,
+		WorkspaceID:      boundWorkspaceID,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create token")
@@ -173,7 +244,7 @@ func (h *Handler) CreatePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 	}
 
 	writeJSON(w, http.StatusCreated, CreatePATResponse{
-		PersonalAccessTokenResponse: patToResponse(pat),
+		PersonalAccessTokenResponse: patToResponse(pat, wsByID),
 		Token:                       rawToken,
 	})
 }
@@ -190,9 +261,25 @@ func (h *Handler) ListPersonalAccessTokens(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	wsByID := map[string]patWorkspaceMeta{}
+	hasBoundWS := false
+	for _, pat := range pats {
+		if pat.WorkspaceID.Valid || pat.ScopeWorkspaceID.Valid {
+			hasBoundWS = true
+			break
+		}
+	}
+	if hasBoundWS {
+		if workspaces, err := h.Queries.ListWorkspaces(r.Context(), parseUUID(userID)); err == nil {
+			for _, ws := range workspaces {
+				wsByID[uuidToString(ws.ID)] = patWorkspaceMeta{Slug: ws.Slug, Name: ws.Name}
+			}
+		}
+	}
+
 	resp := make([]PersonalAccessTokenResponse, len(pats))
 	for i, pat := range pats {
-		resp[i] = patToResponse(pat)
+		resp[i] = patToResponse(pat, wsByID)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -221,9 +308,7 @@ type RenewPATResponse struct {
 // the next cache miss without an explicit invalidation.
 //
 // Only mul_ PATs may be renewed: a cookie/JWT session has no PAT row to
-// extend, and an mat_ task token is single-purpose and short-lived. mcn_
-// cloud-node PATs are owned by Multica Cloud Fleet, not us — we don't even
-// see the expiry locally.
+// extend, and an mat_ task token is single-purpose and short-lived.
 func (h *Handler) RenewCurrentPersonalAccessToken(w http.ResponseWriter, r *http.Request) {
 	userID, ok := requireUserID(w, r)
 	if !ok {

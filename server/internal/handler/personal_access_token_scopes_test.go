@@ -72,8 +72,12 @@ func TestCreatePATStoresDeclaredPublicAPIScopes(t *testing.T) {
 			if !reflect.DeepEqual(created.Scopes, tt.wantScopes) {
 				t.Fatalf("response scopes = %v, want %v", created.Scopes, tt.wantScopes)
 			}
-			if len(tt.wantScopes) > 0 && created.WorkspaceID != testWorkspaceID {
-				t.Fatalf("response workspace_id = %q, want %s", created.WorkspaceID, testWorkspaceID)
+			workspaceID := ""
+			if created.WorkspaceID != nil {
+				workspaceID = *created.WorkspaceID
+			}
+			if len(tt.wantScopes) > 0 && workspaceID != testWorkspaceID {
+				t.Fatalf("response workspace_id = %q, want %s", workspaceID, testWorkspaceID)
 			}
 			stored, err := testHandler.Queries.GetPersonalAccessTokenByHash(context.Background(), auth.HashToken(created.Token))
 			if err != nil {
@@ -113,7 +117,7 @@ func TestCreatePATRejectsWorkspaceOutsideIssuerMembership(t *testing.T) {
 	body, err := json.Marshal(CreatePATRequest{
 		Name:        "cross-workspace token",
 		Scopes:      []string{"issues:read"},
-		WorkspaceID: foreignWorkspaceID,
+		WorkspaceID: &foreignWorkspaceID,
 	})
 	if err != nil {
 		t.Fatalf("encode PAT request: %v", err)

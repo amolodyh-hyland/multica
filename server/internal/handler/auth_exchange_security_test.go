@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	publicapiv1 "github.com/multica-ai/multica/server/pkg/publicapi/v1"
 )
@@ -40,36 +39,30 @@ func TestIssueCliTokenRejectsNonInteractiveCredentialKinds(t *testing.T) {
 	}
 }
 
-func TestIssueCliTokenRejectsCloudPATBeforePATIssuance(t *testing.T) {
-	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/pat/verify" {
-			t.Errorf("Fleet path = %q, want /api/v1/pat/verify", r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"valid":    true,
-			"owner_id": testUserID,
+func TestRetiredCloudPATRejectedBeforeTokenIssuance(t *testing.T) {
+	h := &Handler{}
+	for _, tc := range []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"/api/cli-token", h.IssueCliToken},
+		{"/api/tokens", h.CreatePersonalAccessToken},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			called := false
+			protected := middleware.Auth(nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				tc.handler(w, r)
+			}))
+			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(`{"name":"must not be created"}`))
+			req.Header.Set("Authorization", "Bearer mcn_cli_exchange_test")
+			response := httptest.NewRecorder()
+			protected.ServeHTTP(response, req)
+			if response.Code != http.StatusUnauthorized || called {
+				t.Fatalf("status=%d issuance reached=%t, want rejection before handler; body=%s", response.Code, called, response.Body.String())
+			}
 		})
-	}))
-	defer cloud.Close()
-
-	verifier := auth.NewCloudPATVerifier(auth.CloudPATVerifierConfig{
-		FleetBaseURL: cloud.URL,
-		HTTPClient:   cloud.Client(),
-	})
-	userAuth := middleware.Auth(testHandler.Queries, nil, verifier, nil)
-
-	cliRequest := httptest.NewRequest(http.MethodPost, "/api/cli-token", nil)
-	cliRequest.Header.Set("Authorization", "Bearer mcn_cli_exchange_test")
-	cliResponse := httptest.NewRecorder()
-	userAuth(http.HandlerFunc(testHandler.IssueCliToken)).ServeHTTP(cliResponse, cliRequest)
-	assertAuthProblem(t, cliResponse, http.StatusForbidden, "cli_token_issuer_not_allowed")
-
-	patRequest := httptest.NewRequest(http.MethodPost, "/api/tokens", bytes.NewBufferString(`{"name":"must not be created"}`))
-	patRequest.Header.Set("Authorization", "Bearer mcn_cli_exchange_test")
-	patResponse := httptest.NewRecorder()
-	userAuth(http.HandlerFunc(testHandler.CreatePersonalAccessToken)).ServeHTTP(patResponse, patRequest)
-	assertAuthProblem(t, patResponse, http.StatusForbidden, "pat_issuer_not_allowed")
+	}
 }
 
 func assertAuthProblem(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {

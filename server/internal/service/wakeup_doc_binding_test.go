@@ -17,13 +17,14 @@ import (
 
 type wakeupDocBindingTx struct {
 	pgx.Tx
-	t         *testing.T
-	wakeup    db.ChatWakeup
-	docID     pgtype.UUID
-	events    []string
-	prefixErr error
-	lookupErr error
-	locked    bool
+	t          *testing.T
+	wakeup     db.ChatWakeup
+	docID      pgtype.UUID
+	docOwnerID pgtype.UUID
+	events     []string
+	prefixErr  error
+	lookupErr  error
+	locked     bool
 }
 
 func (f *wakeupDocBindingTx) Begin(context.Context) (pgx.Tx, error) {
@@ -85,6 +86,9 @@ func (f *wakeupDocBindingTx) Query(_ context.Context, sql string, args ...any) (
 	if strings.Contains(sql, "-- name: CancelAgentTasksByDocThread") && !reflect.DeepEqual(args, []any{f.docID, f.wakeup.ID}) {
 		f.t.Fatalf("doc cancellation escaped its discussion: %v", args)
 	}
+	if strings.Contains(sql, "-- name: CancelAgentTasksByDocExceptOriginator") && !reflect.DeepEqual(args, []any{f.docID, f.docOwnerID}) {
+		f.t.Fatalf("doc cancellation lost its owner exclusion: %v", args)
+	}
 	f.events = append(f.events, "cancel")
 	return &sliceRows{}, nil
 }
@@ -103,7 +107,7 @@ func (r wakeupBindingRow) Scan(dest ...any) error {
 }
 
 func newWakeupDocBindingTx(t *testing.T) *wakeupDocBindingTx {
-	return &wakeupDocBindingTx{t: t, docID: pgtype.UUID{Bytes: [16]byte{4}, Valid: true}, wakeup: db.ChatWakeup{
+	return &wakeupDocBindingTx{t: t, docID: pgtype.UUID{Bytes: [16]byte{4}, Valid: true}, docOwnerID: pgtype.UUID{Bytes: [16]byte{5}, Valid: true}, wakeup: db.ChatWakeup{
 		ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, WorkspaceID: pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
 		ChatSessionID: pgtype.UUID{Bytes: [16]byte{3}, Valid: true}, Status: "active", Kind: "at",
 	}}
@@ -138,9 +142,9 @@ func TestChatWakeupRescheduleBindingScopeAndRefusals(t *testing.T) {
 }
 
 func TestDocCancellationBindingScope(t *testing.T) {
-	for _, thread := range []bool{false, true} {
+	for _, mode := range []string{"doc", "thread", "except_originator"} {
 		for _, fail := range []bool{false, true} {
-			t.Run(strings.Join([]string{map[bool]string{false: "doc", true: "thread"}[thread], map[bool]string{false: "success", true: "prefix_failure"}[fail]}, "/"), func(t *testing.T) {
+			t.Run(strings.Join([]string{mode, map[bool]string{false: "success", true: "prefix_failure"}[fail]}, "/"), func(t *testing.T) {
 				f := newWakeupDocBindingTx(t)
 				want := []string{"begin", "owner", "prefix", "owner", "cancel", "commit", "rollback"}
 				if fail {
@@ -149,9 +153,12 @@ func TestDocCancellationBindingScope(t *testing.T) {
 				}
 				s := TaskService{Queries: db.New(f), TxStarter: f}
 				var err error
-				if thread {
+				switch mode {
+				case "thread":
 					err = s.CancelTasksForDocThread(context.Background(), f.docID, f.wakeup.ID)
-				} else {
+				case "except_originator":
+					err = s.CancelTasksForDocExceptOriginator(context.Background(), f.docID, f.docOwnerID)
+				default:
 					err = s.CancelTasksForDoc(context.Background(), f.docID)
 				}
 				if !errors.Is(err, f.prefixErr) || !reflect.DeepEqual(f.events, want) {

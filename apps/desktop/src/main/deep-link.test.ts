@@ -6,6 +6,15 @@ describe("parseDeepLink", () => {
     expect(parseDeepLink("multica://auth/callback?token=jwt-123")).toEqual({
       kind: "auth-token",
       token: "jwt-123",
+      nonce: null,
+    });
+  });
+
+  it("carries the pending-login nonce to the main-owned callback verifier", () => {
+    expect(parseDeepLink("multica://auth/callback?token=jwt-123&nonce=login%2Bnonce")).toEqual({
+      kind: "auth-token",
+      token: "jwt-123",
+      nonce: "login+nonce",
     });
   });
 

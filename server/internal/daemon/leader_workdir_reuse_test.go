@@ -399,9 +399,17 @@ func newLeaderReuseTestDaemon(t *testing.T) (*Daemon, string, func()) {
 	script := `#!/bin/sh
 printf '%s\n' "$@" >> "` + argsFile + `"
 printf '%s\n' '--invocation-end--' >> "` + argsFile + `"
-IFS= read -r _
+IFS= read -r frame
+command_uuid=${frame##*\"uuid\":\"}
+command_uuid=${command_uuid%%\"*}
+case "$command_uuid" in
+  ''|*[!0-9a-f-]*) exit 2 ;;
+esac
+[ "${#command_uuid}" -eq 36 ] || exit 2
 printf '%s\n' '{"type":"system","session_id":"session-leader-reuse"}'
+printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$command_uuid"
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"session-leader-reuse","result":"done"}'
+printf '{"type":"command_lifecycle","command_uuid":"%s","state":"completed"}\n' "$command_uuid"
 `
 	writeTestExecutable(t, fakeBin, []byte(script))
 

@@ -26,7 +26,7 @@ func TestStandardProviderEnvironmentSelectsOnlyNativeClaudeAndCodex(t *testing.T
 	t.Setenv("PATH", binDir)
 	missing := filepath.Join(t.TempDir(), "not-installed"+suffix)
 	for _, prefix := range []string{
-		"ANTIGRAVITY", "CLAUDE", "CODEARTS", "CODEBUDDY", "CODEX", "COPILOT", "CURSOR", "DEVECO", "DEVIN", "DIM", "DSH", "GROK", "HERMES", "KIMI", "KIRO", "MCODE", "MUSE", "OMP", "OPENCLAW", "OPENCODE", "PI", "QODER", "QODERCLICN", "QWEN", "QWENPAW", "REASONIX", "TRAECLI", "ZCODE", "ZEROCLAW",
+		"AMP", "ANTIGRAVITY", "CLAUDE", "CODEARTS", "CODEBUDDY", "CODEX", "COPILOT", "CURSOR", "DEVECO", "DEVIN", "DIM", "DROID", "DSH", "GROK", "HERMES", "KIMI", "KIRO", "MCODE", "MUSE", "OMP", "OPENCLAW", "OPENCODE", "PI", "QODER", "QODERCLICN", "QWEN", "QWENPAW", "REASONIX", "TRAECLI", "ZCODE", "ZEROCLAW",
 	} {
 		t.Setenv("MULTICA_"+prefix+"_PATH", missing)
 	}

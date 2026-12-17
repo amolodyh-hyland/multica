@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -88,8 +89,24 @@ func PublicAPIUserPAT(queries publicAPIPATQueryer) func(http.Handler) http.Handl
 				return
 			}
 			userID := util.UUIDToString(pat.UserID)
+			if err := auth.CheckAccountNotDeleted(r.Context(), userID); err != nil {
+				if errors.Is(err, auth.ErrAccountDeleted) {
+					publicapiv1.WriteProblem(w, r, http.StatusUnauthorized, auth.AccountDeletedCode, auth.AccountDeletedError)
+				} else {
+					publicapiv1.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "failed to verify account access")
+				}
+				return
+			}
 			if auth.IsTemporarilyDisabledUser(userID, "") {
 				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "account_disabled", auth.TemporarilyDisabledUserError)
+				return
+			}
+			if err := auth.CheckUserAccess(r.Context(), userID, ""); err != nil {
+				if errors.Is(err, auth.ErrAccessNotAllowed) {
+					publicapiv1.WriteProblem(w, r, http.StatusForbidden, auth.AccessNotAllowedCode, auth.AccessNotAllowedError)
+				} else {
+					publicapiv1.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "failed to verify account access")
+				}
 				return
 			}
 			if len(pat.Scopes) == 0 {
@@ -98,6 +115,11 @@ func PublicAPIUserPAT(queries publicAPIPATQueryer) func(http.Handler) http.Handl
 			}
 			if !pat.ScopeWorkspaceID.Valid {
 				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "workspace_binding_required", "this scoped PAT is not bound to a workspace")
+				return
+			}
+			family, scopeErr := auth.ClassifyPATScopes(pat.Scopes)
+			if scopeErr != nil || family != auth.PATScopeFamilyPublicAPI || auth.ValidatePATBinding(pat.Scopes, util.UUIDToString(pat.ScopeWorkspaceID), util.UUIDToString(pat.WorkspaceID)) != nil {
+				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "invalid_scope_binding", "the token has invalid Public API scopes or workspace bindings")
 				return
 			}
 

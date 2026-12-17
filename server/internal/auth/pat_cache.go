@@ -21,23 +21,45 @@ const AuthCacheTTL = 10 * time.Minute
 
 // patCachePrefix namespaces auth-cache keys away from the realtime relay
 // (ws:*) and local-skill (mul:local_skill:*) keys.
-const patCachePrefix = "mul:auth:pat:"
+//
+// v4 stores a JSON-encoded CachedPAT (user_id, token_id, token_name,
+// token_prefix, scopes, workspace_id, scope_workspace_id) or the patRevokedValue
+// marker. Each scope family retains its own workspace binding.
+// v3 stores the pre-MUL-10961 CachedPAT without token_id/token_name.
+// v2 stores a bare user_id or patRevokedValue; v1 stores a bare user_id only.
+// Invalidate marks v4, v3, and v2 revoked and deletes v1 so pre-upgrade
+// servers cannot serve a revoked token.
+const (
+	patCachePrefix       = "mul:auth:pat:v4:"
+	v3PATCachePrefix     = "mul:auth:pat:v3:"
+	v2PATCachePrefix     = "mul:auth:pat:v2:"
+	legacyPATCachePrefix = "mul:auth:pat:"
+)
+
+// CachedPAT holds the authorization attributes cached for a Personal Access Token.
+type CachedPAT struct {
+	UserID           string   `json:"u"`
+	TokenID          string   `json:"i,omitempty"`
+	TokenName        string   `json:"n,omitempty"`
+	TokenPrefix      string   `json:"p,omitempty"`
+	Scopes           []string `json:"s,omitempty"`
+	WorkspaceID      string   `json:"w,omitempty"`
+	ScopeWorkspaceID string   `json:"sw,omitempty"`
+}
 
 // PATCache caches resolved PAT lookups in Redis. A nil *PATCache is safe
 // to use — every method becomes a no-op or reports a cache miss, and the
 // auth middleware degrades to direct DB lookups.
+//
+// Invalidate overwrites the entry with a revoked marker for a full
+// AuthCacheTTL and Set only fills an absent key (SETNX), so a lookup that
+// read the token before its revocation committed cannot re-cache it.
 type PATCache struct {
 	rdb redis.UniversalClient
 }
 
-// PATCacheEntry carries the authorization metadata required by each token
-// surface. Older cache values contain only a user ID and are treated as a
-// miss so cached pre-scope credentials cannot bypass the new boundary.
-type PATCacheEntry struct {
-	UserID           string   `json:"user_id"`
-	Scopes           []string `json:"scopes"`
-	ScopeWorkspaceID string   `json:"scope_workspace_id,omitempty"`
-}
+// patRevokedValue can never be a valid JSON object or user id.
+const patRevokedValue = "revoked"
 
 // NewPATCache returns a cache backed by rdb. Pass nil to disable caching;
 // the returned *PATCache is safe to call but never hits Redis.
@@ -48,46 +70,74 @@ func NewPATCache(rdb redis.UniversalClient) *PATCache {
 	return &PATCache{rdb: rdb}
 }
 
-func patCacheKey(hash string) string { return patCachePrefix + hash }
+func patCacheKey(hash string) string       { return patCachePrefix + hash }
+func v3PATCacheKey(hash string) string     { return v3PATCachePrefix + hash }
+func v2PATCacheKey(hash string) string     { return v2PATCachePrefix + hash }
+func legacyPATCacheKey(hash string) string { return legacyPATCachePrefix + hash }
 
-// Get returns cached token authorization metadata. ok=false on cache miss,
-// an old cache value, or any Redis error — a dead Redis must not take down
-// auth.
-func (c *PATCache) Get(ctx context.Context, hash string) (entry PATCacheEntry, ok bool) {
+// Get returns the cached user_id for a legacy full-access PAT hash.
+// Kept for callers/tests that only need user_id; prefer GetEntry for scoped PATs.
+func (c *PATCache) Get(ctx context.Context, hash string) (userID string, ok bool) {
+	entry, ok := c.GetEntry(ctx, hash)
+	if !ok {
+		return "", false
+	}
+	return entry.UserID, true
+}
+
+// GetEntry returns the cached PAT attributes for a token hash. ok=false on
+// cache miss, revocation marker, malformed payload, or any Redis error — a dead
+// Redis must not take down auth.
+func (c *PATCache) GetEntry(ctx context.Context, hash string) (CachedPAT, bool) {
 	if c == nil {
-		return PATCacheEntry{}, false
+		return CachedPAT{}, false
 	}
 	v, err := c.rdb.Get(ctx, patCacheKey(hash)).Result()
 	if err != nil {
 		if !errors.Is(err, redis.Nil) {
 			slog.Warn("pat_cache: get failed; falling back to DB", "error", err)
 		}
-		return PATCacheEntry{}, false
+		return CachedPAT{}, false
 	}
+	if v == patRevokedValue {
+		return CachedPAT{}, false
+	}
+	var entry CachedPAT
 	if err := json.Unmarshal([]byte(v), &entry); err != nil || entry.UserID == "" {
-		return PATCacheEntry{}, false
+		slog.Warn("pat_cache: invalid cached entry; falling back to DB", "error", err)
+		return CachedPAT{}, false
 	}
-	entry.Scopes = append([]string{}, entry.Scopes...)
+	if err := ValidatePATBinding(entry.Scopes, entry.ScopeWorkspaceID, entry.WorkspaceID); err != nil {
+		return CachedPAT{}, false
+	}
 	return entry, true
 }
 
-// Set populates the cache with the given TTL. Callers MUST pass a TTL no
-// longer than the token's remaining lifetime — otherwise an entry could
-// outlive the PAT's expires_at and let an expired token pass auth on
-// cache hit. Use TTLForExpiry to compute it from a token's expires_at.
+// Set populates an absent entry for a full-access PAT with the given TTL.
+// Prefer SetEntry when caching scoped or workspace-bound PATs.
+func (c *PATCache) Set(ctx context.Context, hash, userID string, ttl time.Duration) {
+	c.SetEntry(ctx, hash, CachedPAT{UserID: userID}, ttl)
+}
+
+// SetEntry populates an absent entry with the given TTL. Callers MUST pass a
+// TTL no longer than the token's remaining lifetime — otherwise an entry could
+// outlive the PAT's expires_at and let an expired token pass auth on cache hit.
+// Use TTLForExpiry to compute it from a token's expires_at.
 //
-// Errors are logged and swallowed — a cache write failure is not a
-// request failure.
-func (c *PATCache) Set(ctx context.Context, hash string, entry PATCacheEntry, ttl time.Duration) {
-	if c == nil || ttl <= 0 {
+// Errors are logged and swallowed — a cache write failure is not a request failure.
+func (c *PATCache) SetEntry(ctx context.Context, hash string, entry CachedPAT, ttl time.Duration) {
+	if c == nil || ttl <= 0 || entry.UserID == "" {
+		return
+	}
+	if err := ValidatePATBinding(entry.Scopes, entry.ScopeWorkspaceID, entry.WorkspaceID); err != nil {
 		return
 	}
 	raw, err := json.Marshal(entry)
 	if err != nil {
-		slog.Warn("pat_cache: encode failed", "error", err)
+		slog.Warn("pat_cache: marshal failed", "error", err)
 		return
 	}
-	if err := c.rdb.Set(ctx, patCacheKey(hash), raw, ttl).Err(); err != nil {
+	if err := c.rdb.SetNX(ctx, patCacheKey(hash), string(raw), ttl).Err(); err != nil {
 		slog.Warn("pat_cache: set failed", "error", err)
 	}
 }
@@ -116,13 +166,24 @@ func TTLForExpiry(now, expiresAt time.Time) time.Duration {
 	return AuthCacheTTL
 }
 
-// Invalidate removes the entry for hash. Called on PAT revocation so the
+// Invalidate marks hash revoked. Called after PAT revocation commits so the
 // revoke takes effect immediately rather than waiting for the TTL.
 func (c *PATCache) Invalidate(ctx context.Context, hash string) {
 	if c == nil {
 		return
 	}
-	if err := c.rdb.Del(ctx, patCacheKey(hash)).Err(); err != nil {
-		slog.Warn("pat_cache: invalidate failed; entry will expire on TTL", "error", err)
+	var stale []string
+	stale = append(stale, legacyPATCacheKey(hash))
+	for _, key := range []string{patCacheKey(hash), v3PATCacheKey(hash), v2PATCacheKey(hash)} {
+		if err := c.rdb.Set(ctx, key, patRevokedValue, AuthCacheTTL).Err(); err != nil {
+			slog.Warn("pat_cache: invalidate failed; deleting", "error", err)
+			stale = append(stale, key)
+		}
+	}
+	// One key per DEL: the keys can hash to different cluster slots.
+	for _, k := range stale {
+		if err := c.rdb.Del(ctx, k).Err(); err != nil {
+			slog.Warn("pat_cache: delete failed; entry will expire on TTL", "error", err)
+		}
 	}
 }

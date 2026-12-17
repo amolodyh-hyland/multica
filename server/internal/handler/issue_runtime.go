@@ -138,7 +138,7 @@ func (h *Handler) SetIssueRuntime(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if !canUseRuntimeForAgent(member, target) || !service.RuntimeAllowsUser(target, profile.OwnerID) {
+		if !h.withQueries(q).canUseRuntimeForAgent(r, member, target) || !service.RuntimeAllowsUser(target, profile.OwnerID) {
 			writeError(w, http.StatusForbidden, "this runtime does not permit the assigned agent and member")
 			return
 		}

@@ -217,7 +217,7 @@ export interface ListProjectsResponse {
 // validateAndNormalizeResourceRef on the server and a renderer in the UI.
 //
 // Known types (UI must default-case unknown server-side additions):
-//   - github_repo: cloud-side git checkout, ref = { url, ref?, default_branch_hint? }
+//   - github_repo: cloud-side git checkout, ref = { url, ref?, default_branch_hint?, sparse_paths? }
 //   - local_directory: agent execution on a specific daemon,
 //     ref = { local_path, daemon_id, agent_id?, label?, execution_mode? }
 export type ProjectKnowledgeType = "knowledge_file" | "knowledge_folder" | "knowledge_skill";
@@ -244,6 +244,7 @@ export interface GithubRepoResourceRef {
   url: string;
   ref?: string;
   default_branch_hint?: string;
+  sparse_paths?: string[];
 }
 
 /**
