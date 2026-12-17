@@ -57,6 +57,10 @@ type HealthResponse struct {
 	RuntimePinned     bool   `json:"runtime_pinned"`
 	BundleReadOnly    bool   `json:"bundle_read_only"`
 	BundleWorkspaceID string `json:"bundle_workspace_id,omitempty"`
+	// AllowedProviders is the sorted MULTICA_DAEMON_ALLOWED_PROVIDERS policy
+	// this daemon enforces. Omitted when unset, so a supervisor can tell an
+	// enforcing daemon from one that ignores the variable.
+	AllowedProviders []string `json:"allowed_providers,omitempty"`
 	// LaunchedBy is "desktop" when the Electron app spawned this daemon, empty
 	// for a standalone one. Already reported to the server on registration;
 	// surfaced here so `daemon status` can say who manages the daemon instead
@@ -617,6 +621,7 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 			RuntimePinned:         d.cfg.RuntimePinned,
 			BundleReadOnly:        d.cfg.BundleReadOnly,
 			BundleWorkspaceID:     d.cfg.BundleWorkspaceID,
+			AllowedProviders:      allowedProviderList(d.cfg.AllowedProviders),
 			ActiveTaskCount:       d.activeTasks.Load(),
 			RunningTaskCount:      d.runningTasks.Load(),
 			ResourceWaitTaskCount: d.resourceWaitTasks.Load(),
