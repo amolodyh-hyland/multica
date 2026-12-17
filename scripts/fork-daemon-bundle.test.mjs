@@ -91,6 +91,16 @@ test('standard provider environment covers every current probe including OMP', (
   assert.equal(new Set(Object.values(map)).size, Object.keys(map).length);
 });
 
+test('standard provider environment fails when a source probe is not extracted', () => {
+  const probe = 'if e, ok := probe("MULTICA_CLAUDE_PATH", "claude", "MULTICA_CLAUDE_MODEL"); ok {\n\tagents["claude"] = e\n}\n'
+    + 'if e, ok := probe("MULTICA_CODEX_PATH", "codex", "MULTICA_CODEX_MODEL"); ok {\n\tagents["codex"] = e\n}\n';
+  const builtins = '{\n\tID: "omp",\n\tEnvPrefix: "MULTICA_OMP",\n}\n';
+  assert.deepEqual(Object.keys(providerEnvironment(probe, builtins)), ['claude', 'codex', 'omp']);
+  const unmatched = probe + 'if e, ok := probe("MULTICA_NEW_PATH", newCommand, "MULTICA_NEW_MODEL"); ok {\n\tagents["new"] = e\n}\n';
+  assert.throws(() => providerEnvironment(unmatched, builtins), /has 3 entries but source declares 4 providers/);
+  assert.throws(() => providerEnvironment(probe, `${builtins}{\n\tEnvPrefix: "MULTICA_OTHER",\n}\n`), /has 3 entries but source declares 4 providers/);
+});
+
 function fixture(t, mode = 'restricted') {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'multica-bundle-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
