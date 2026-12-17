@@ -3384,6 +3384,18 @@ func (d *Daemon) appendProfileRuntimes(ctx context.Context, workspaceID string, 
 			})
 			continue
 		}
+		// Decide policy before resolving, probing, or recording the command so a
+		// disallowed profile's executable never runs on this host.
+		if !d.providerAllowed(runtimeType) {
+			d.logger.Warn("skip custom runtime profile: provider not in allowlist",
+				"workspace_id", workspaceID, "profile_id", profile.ID, "runtime_type", runtimeType)
+			*failedProfiles = append(*failedProfiles, map[string]string{
+				"profile_id":   profile.ID,
+				"command_name": profile.CommandName,
+				"reason":       "provider not allowed by daemon policy: " + runtimeType,
+			})
+			continue
+		}
 		// Resolve the executable to launch for this profile. A per-machine
 		// path override (MUL-3284, `multica runtime profile set-path`) wins
 		// over the PATH lookup when it is set AND points at a real

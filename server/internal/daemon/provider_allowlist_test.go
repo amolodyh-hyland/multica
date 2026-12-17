@@ -141,6 +141,18 @@ func TestRegisterRuntimes_DropsDisallowedProviders(t *testing.T) {
 	if calls != 1 || strings.Join(types, ",") != "claude,claude" {
 		t.Fatalf("registered %v in %d calls, want the built-in and custom Claude only", types, calls)
 	}
+	if n := fx.probeCount("/opt/bin/company-opencode"); n != 0 {
+		t.Fatalf("disallowed custom profile executed %d version probes", n)
+	}
+	d.mu.Lock()
+	_, recorded := d.profileLaunchSpecs["prof-opencode"]
+	d.mu.Unlock()
+	if recorded {
+		t.Fatal("disallowed custom profile launch spec recorded")
+	}
+	if fx.probeCount("/opt/bin/company-claude") == 0 {
+		t.Fatal("allowed custom profile was not probed; the fixture no longer exercises the probe path")
+	}
 
 	_, _, err = d.registerRuntimesForWorkspaceBatchLocked(context.Background(), "workspace-empty", []map[string]string{
 		{"type": "opencode", "version": "9.9.9", "name": "OpenCode"},
