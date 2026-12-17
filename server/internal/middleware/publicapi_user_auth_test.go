@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,6 +90,77 @@ func TestPublicAPIUserPATAcceptsScopedMemberPAT(t *testing.T) {
 	handler.ServeHTTP(response, req)
 	if response.Code != http.StatusNoContent || !called {
 		t.Fatalf("status=%d called=%v body=%s", response.Code, called, response.Body.String())
+	}
+}
+
+func TestPublicAPIUserPATEnforcesAccountAccess(t *testing.T) {
+	const token = "mul_account_access_test_token"
+	userID := pgtype.UUID{Bytes: [16]byte{1, 2, 3}, Valid: true}
+	workspaceID := pgtype.UUID{Bytes: [16]byte{2}, Valid: true}
+	for _, tc := range []struct {
+		name             string
+		email            string
+		emailErr         error
+		deleted          bool
+		accountErr       error
+		wantStatus       int
+		wantCode         string
+		wantEmailLookups int
+	}{
+		{name: "allowed email", email: "member@example.com", wantStatus: http.StatusNoContent, wantEmailLookups: 1},
+		{name: "denied email", email: "member@other.example", wantStatus: http.StatusForbidden, wantCode: auth.AccessNotAllowedCode, wantEmailLookups: 1},
+		{name: "missing email", wantStatus: http.StatusForbidden, wantCode: auth.AccessNotAllowedCode, wantEmailLookups: 1},
+		{name: "email lookup error", emailErr: errors.New("synthetic email lookup failure"), wantStatus: http.StatusServiceUnavailable, wantCode: "service_unavailable", wantEmailLookups: 1},
+		{name: "deleted account", email: "member@example.com", deleted: true, wantStatus: http.StatusUnauthorized, wantCode: auth.AccountDeletedCode},
+		{name: "account lookup error", email: "member@example.com", accountErr: errors.New("synthetic account lookup failure"), wantStatus: http.StatusServiceUnavailable, wantCode: "service_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accountLookups := 0
+			previousStates := auth.ActiveAccountStates()
+			auth.SetAccountStates(auth.NewAccountStates(nil, func(_ context.Context, gotUserID string) (bool, error) {
+				accountLookups++
+				if gotUserID != util.UUIDToString(userID) {
+					t.Errorf("account lookup user = %q", gotUserID)
+				}
+				return tc.deleted, tc.accountErr
+			}))
+			t.Cleanup(func() { auth.SetAccountStates(previousStates) })
+			emailLookups := 0
+			setAccessAllowlist(t, "*@example.com", func(_ context.Context, gotUserID string) (string, error) {
+				emailLookups++
+				if gotUserID != util.UUIDToString(userID) {
+					t.Errorf("email lookup user = %q", gotUserID)
+				}
+				return tc.email, tc.emailErr
+			})
+			store := &publicAPIPATStoreStub{
+				tokenHash: auth.HashToken(token),
+				pat: db.PersonalAccessToken{
+					UserID: userID, Scopes: []string{"issues:read"}, ScopeWorkspaceID: workspaceID,
+				},
+			}
+			called := false
+			req := httptest.NewRequest(http.MethodGet, publicapiv1.MemberBasePath+publicapiv1.PathIssue, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			PublicAPIUserPAT(store)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+				w.WriteHeader(http.StatusNoContent)
+			})).ServeHTTP(response, req)
+			if tc.wantStatus == http.StatusNoContent {
+				if !called || response.Code != tc.wantStatus {
+					t.Fatalf("allowed request: status=%d called=%v body=%s", response.Code, called, response.Body.String())
+				}
+			} else {
+				if called || req.Header.Get("X-User-ID") != "" {
+					t.Fatal("denied request received an authenticated identity or reached the handler")
+				}
+				assertPublicAPIProblem(t, response, tc.wantStatus, tc.wantCode)
+			}
+			if accountLookups != 1 || emailLookups != tc.wantEmailLookups {
+				t.Fatalf("account lookups=%d email lookups=%d, want 1 and %d", accountLookups, emailLookups, tc.wantEmailLookups)
+			}
+		})
 	}
 }
 

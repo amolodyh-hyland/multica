@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -88,8 +89,24 @@ func PublicAPIUserPAT(queries publicAPIPATQueryer) func(http.Handler) http.Handl
 				return
 			}
 			userID := util.UUIDToString(pat.UserID)
+			if err := auth.CheckAccountNotDeleted(r.Context(), userID); err != nil {
+				if errors.Is(err, auth.ErrAccountDeleted) {
+					publicapiv1.WriteProblem(w, r, http.StatusUnauthorized, auth.AccountDeletedCode, auth.AccountDeletedError)
+				} else {
+					publicapiv1.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "failed to verify account access")
+				}
+				return
+			}
 			if auth.IsTemporarilyDisabledUser(userID, "") {
 				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "account_disabled", auth.TemporarilyDisabledUserError)
+				return
+			}
+			if err := auth.CheckUserAccess(r.Context(), userID, ""); err != nil {
+				if errors.Is(err, auth.ErrAccessNotAllowed) {
+					publicapiv1.WriteProblem(w, r, http.StatusForbidden, auth.AccessNotAllowedCode, auth.AccessNotAllowedError)
+				} else {
+					publicapiv1.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "failed to verify account access")
+				}
 				return
 			}
 			if len(pat.Scopes) == 0 {
