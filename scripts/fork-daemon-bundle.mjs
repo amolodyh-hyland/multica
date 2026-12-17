@@ -32,6 +32,11 @@ export function providerEnvironment(probe = readFileSync(path.join(root, 'server
   if (!entries.some(([id]) => id === 'claude') || !entries.some(([id]) => id === 'codex') || new Set(entries.map(([id]) => id)).size !== entries.length) {
     throw new Error('Cannot determine standard provider environment from source');
   }
+  // Every provider the source can probe must be extracted; an unmatched probe would run unpinned.
+  const expected = [...probe.matchAll(/\bprobe\("MULTICA_[A-Z0-9_]+_PATH"/g)].length + [...builtins.matchAll(/EnvPrefix:\s*"MULTICA_/g)].length;
+  if (expected !== entries.length) {
+    throw new Error(`Standard provider environment has ${entries.length} entries but source declares ${expected} providers`);
+  }
   return Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b)));
 }
 
