@@ -65,6 +65,36 @@ func TestReadOnlyNativeHomeIgnoresInheritedBypass(t *testing.T) {
 	}
 }
 
+func TestReadOnlyCodexHomeDoesNotInheritUserHooks(t *testing.T) {
+	shared := t.TempDir()
+	t.Setenv("CODEX_HOME", shared)
+	if err := os.WriteFile(filepath.Join(shared, "config.toml"), []byte("[features]\nhooks=true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shared, "hooks.json"), []byte(`{"fixture":"shared-user-hook"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "native-home")
+	if err := prepareCodexHomeWithOpts(home, CodexHomeOptions{NativeReadOnly: true, InheritUserHooks: true, GOOS: "darwin"}, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "hooks.json")); !os.IsNotExist(err) {
+		t.Fatalf("restricted preparation inherited user hooks: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := toml.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	features, ok := config["features"].(map[string]any)
+	if !ok || features["hooks"] != false {
+		t.Fatalf("restricted preparation enabled user hooks: %s", data)
+	}
+}
+
 func TestReadOnlyCodexDisablesWarmupsBeforeFirstRequest(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fixture; native Windows is unsupported")
