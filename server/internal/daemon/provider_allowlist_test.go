@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -341,11 +343,101 @@ func TestRunTask_RefusesProfileLaunchSpecOffPinnedExecutable(t *testing.T) {
 		t.Fatalf("runTask err = %v, want the executable mismatch refusal", err)
 	}
 
-	if !d.profileExecutableAllowed("claude", "/opt/bin/claude") {
-		t.Fatal("pinned executable rejected")
+	if path, ok := d.allowedProfileExecutable("claude", "/opt/bin/claude"); !ok || path != "/opt/bin/claude" {
+		t.Fatalf("pinned executable = %q %v, want accepted", path, ok)
 	}
 	d.cfg.AllowedProviders = nil
-	if !d.profileExecutableAllowed("claude", "/opt/bin/old-claude") {
-		t.Fatal("unset allowlist constrained a profile executable")
+	if path, ok := d.allowedProfileExecutable("claude", "/opt/bin/old-claude"); !ok || path != "/opt/bin/old-claude" {
+		t.Fatalf("unset allowlist returned %q %v, want the path unchanged", path, ok)
+	}
+}
+
+func TestRegisterRuntimes_AllowlistAcceptsSymlinkToPinnedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows discovery pins the absolute path without resolving symlinks")
+	}
+	dir := t.TempDir()
+	writeExecutable := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExecutable(filepath.Join(dir, "real", "claude"))
+	writeExecutable(filepath.Join(dir, "other", "claude"))
+	link(filepath.Join(dir, "real", "claude"), filepath.Join(dir, "bin", "claude"))
+	link(filepath.Join(dir, "other", "claude"), filepath.Join(dir, "bin", "company-claude"))
+	pinned := discoveredExecutablePath(filepath.Join(dir, "bin", "claude"))
+	if pinned == filepath.Join(dir, "bin", "claude") {
+		t.Fatalf("discovery did not resolve the symlink: %q", pinned)
+	}
+
+	var probed []string
+	origDetect := detectAgentVersion
+	detectAgentVersion = func(_ context.Context, cmd agent.Command) (string, error) {
+		probed = append(probed, cmd.Path)
+		return "9.9.9", nil
+	}
+	t.Cleanup(func() { detectAgentVersion = origDetect })
+	stubLookPath(t, map[string]string{
+		"claude":         filepath.Join(dir, "bin", "claude"),
+		"company-claude": filepath.Join(dir, "bin", "company-claude"),
+	})
+
+	fx := newProfileRegisterFixture(t, []RuntimeProfile{
+		{ID: "prof-link", WorkspaceID: "ws-1", DisplayName: "Linked Claude", ProtocolFamily: "claude", CommandName: "claude", Enabled: true},
+		{ID: "prof-other-link", WorkspaceID: "ws-1", DisplayName: "Other Claude", ProtocolFamily: "claude", CommandName: "company-claude", Enabled: true},
+		{ID: "prof-no-pin", WorkspaceID: "ws-1", DisplayName: "Unpinned Codex", ProtocolFamily: "codex", CommandName: "claude", Enabled: true},
+	}, http.StatusOK)
+	d := fx.daemon
+	d.cfg.Agents = map[string]AgentEntry{"claude": {Path: pinned}}
+	d.cfg.AllowedProviders = map[string]bool{"claude": true, "codex": true}
+	d.recordProfileLaunch("prof-other-link", pinned, "9.9.9", nil)
+
+	if _, _, _, err := d.registerRuntimesForWorkspaceLocked(context.Background(), "ws-1"); err != nil {
+		t.Fatalf("registerRuntimesForWorkspace: %v", err)
+	}
+
+	for _, path := range probed {
+		if path != pinned {
+			t.Errorf("probed %q; only the pinned executable %q may run", path, pinned)
+		}
+	}
+	d.mu.Lock()
+	linked := d.profileLaunchSpecs["prof-link"].path
+	_, otherRecorded := d.profileLaunchSpecs["prof-other-link"]
+	_, noPinRecorded := d.profileLaunchSpecs["prof-no-pin"]
+	d.mu.Unlock()
+	if linked != pinned {
+		t.Fatalf("prof-link launch path = %q, want the pinned executable %q", linked, pinned)
+	}
+	if otherRecorded || noPinRecorded {
+		t.Fatalf("rejected profiles kept launch specs: other=%v no-pin=%v", otherRecorded, noPinRecorded)
+	}
+	failed := map[string]string{}
+	for _, f := range fx.sentFailures {
+		id, _ := f["profile_id"].(string)
+		reason, _ := f["reason"].(string)
+		failed[id] = reason
+	}
+	for _, id := range []string{"prof-other-link", "prof-no-pin"} {
+		if !strings.Contains(failed[id], "executable does not match the allowed provider") {
+			t.Errorf("failed_profiles[%s] = %q, want the executable mismatch reason", id, failed[id])
+		}
+	}
+	if _, ok := failed["prof-link"]; ok {
+		t.Errorf("symlink to the pinned executable was rejected: %q", failed["prof-link"])
 	}
 }

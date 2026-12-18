@@ -68,20 +68,30 @@ func (d *Daemon) validateAllowedProvider(provider string) error {
 	return fmt.Errorf("provider %q is not allowed by daemon policy", provider)
 }
 
-// profileExecutableAllowed reports whether a custom runtime profile may run
-// path as provider. With an allowlist set, a profile may only run the
-// executable discovered and pinned for that provider, so a profile, or a
-// per-machine path override, cannot route an allowed provider to another
-// binary. Paths are compared as resolved, without following symlinks.
-func (d *Daemon) profileExecutableAllowed(provider, path string) bool {
+// allowedProfileExecutable decides which executable a custom runtime profile
+// may run as provider, and reports false when it may not run at all. With an
+// allowlist set, a profile, or a per-machine path override, may only reach the
+// executable discovered and pinned for that provider: either the pinned path
+// itself, or a path that resolves to it the way discovery resolves commands
+// (on Unix, an ordinary symlink to the pinned binary). The returned path is
+// always the pinned one, so the checked and launched executables are the same.
+// With no allowlist the path is returned unchanged.
+func (d *Daemon) allowedProfileExecutable(provider, path string) (string, bool) {
 	if d.cfg.AllowedProviders == nil {
-		return true
+		return path, true
 	}
 	pinned, ok := d.agents()[provider]
 	if !ok || pinned.Path == "" || path == "" {
-		return false
+		return "", false
 	}
-	a, b := filepath.Clean(path), filepath.Clean(pinned.Path)
+	if sameExecutablePath(path, pinned.Path) || sameExecutablePath(discoveredExecutablePath(path), pinned.Path) {
+		return pinned.Path, true
+	}
+	return "", false
+}
+
+func sameExecutablePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
 	}
