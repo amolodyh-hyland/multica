@@ -237,20 +237,26 @@ func TestD27SingleClaimDropsRetiredRegistrationResponse(t *testing.T) {
 
 func TestD27ProducerOnlyConfiguredRestriction(t *testing.T) {
 	for _, restricted := range []bool{false, true} {
+		expectedCapabilities := func(base string) string {
+			if !restricted {
+				return base
+			}
+			var capabilities []string
+			for _, capability := range strings.Split(base, ",") {
+				if capability != protocol.DaemonCapabilityGithubStarV1 {
+					capabilities = append(capabilities, capability)
+				}
+			}
+			return strings.Join(append(capabilities, protocol.DaemonCapabilityRestrictedBriefClaimsV1), ",")
+		}
 		d := New(Config{BundleReadOnly: restricted, DaemonID: "daemon", WorkspacesRoot: t.TempDir()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		r := httptest.NewRequest(http.MethodPost, "https://fixture.invalid", nil)
 		d.client.setIdentityHeaders(r)
-		expected := daemonHTTPClientCapabilities()
-		if restricted {
-			expected += "," + protocol.DaemonCapabilityRestrictedBriefClaimsV1
-		}
+		expected := expectedCapabilities(daemonHTTPClientCapabilities())
 		if r.Header.Get("X-Client-Capabilities") != expected {
 			t.Fatal("HTTP capability producer drift")
 		}
-		expected = daemonClientCapabilities()
-		if restricted {
-			expected += "," + protocol.DaemonCapabilityRestrictedBriefClaimsV1
-		}
+		expected = expectedCapabilities(daemonClientCapabilities())
 		if d.client.clientCapabilities(true) != expected {
 			t.Fatal("WS capability producer drift")
 		}
@@ -294,7 +300,7 @@ func TestD27DelayedHTTPHeartbeatCannotActivateNewRegistration(t *testing.T) {
 		b, _ := json.Marshal(d27Ack())
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(b))}, nil
 	})
-	if _, err := c.SendHeartbeat(context.Background(), "runtime"); err != nil {
+	if _, err := c.SendHeartbeat(context.Background(), "runtime", ""); err != nil {
 		t.Fatal(err)
 	}
 	if c.requireRestrictedAck(c.restrictedCapture(false), []string{"runtime"}) == nil {

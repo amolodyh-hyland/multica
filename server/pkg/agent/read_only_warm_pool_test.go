@@ -28,8 +28,14 @@ func TestReadOnlySuccessfulTurnsNeverEnterWarmPool(t *testing.T) {
 while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*)
+      command_uuid=${line##*\"uuid\":\"}
+      command_uuid=${command_uuid%%\"*}
+      case "$command_uuid" in ''|*[!0-9a-f-]*) exit 2 ;; esac
+      [ "${#command_uuid}" -eq 36 ] || exit 2
       printf '%s\n' '{"type":"system","subtype":"init","session_id":"restricted"}'
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$command_uuid"
       printf '%s\n' '{"type":"result","subtype":"success","session_id":"restricted","result":"fixture","is_error":false}'
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"completed"}\n' "$command_uuid"
       ;;
   esac
 done

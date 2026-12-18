@@ -378,6 +378,7 @@ function CommentInput({
           attachments={pendingAttachments}
           enableSlashCommands={!guest}
           slashCommandMode="command"
+          skillPickerMode="execute"
           quickActionMenu={quickActionMenu}
         />
       </div>
