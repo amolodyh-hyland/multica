@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -65,6 +67,38 @@ func (d *Daemon) validateAllowedProvider(provider string) error {
 	}
 	return fmt.Errorf("provider %q is not allowed by daemon policy", provider)
 }
+
+// allowedProfileExecutable decides which executable a custom runtime profile
+// may run as provider, and reports false when it may not run at all. With an
+// allowlist set, a profile, or a per-machine path override, may only reach the
+// executable discovered and pinned for that provider: either the pinned path
+// itself, or a path that resolves to it the way discovery resolves commands
+// (on Unix, an ordinary symlink to the pinned binary). The returned path is
+// always the pinned one, so the checked and launched executables are the same.
+// With no allowlist the path is returned unchanged.
+func (d *Daemon) allowedProfileExecutable(provider, path string) (string, bool) {
+	if d.cfg.AllowedProviders == nil {
+		return path, true
+	}
+	pinned, ok := d.agents()[provider]
+	if !ok || pinned.Path == "" || path == "" {
+		return "", false
+	}
+	if sameExecutablePath(path, pinned.Path) || sameExecutablePath(discoveredExecutablePath(path), pinned.Path) {
+		return pinned.Path, true
+	}
+	return "", false
+}
+
+func sameExecutablePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+const profileExecutableMismatch = "executable does not match the allowed provider"
 
 func allowedProviderList(allowed map[string]bool) []string {
 	if allowed == nil {

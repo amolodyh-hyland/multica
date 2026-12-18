@@ -2477,6 +2477,15 @@ func (d *Daemon) recordProfileLaunch(profileID, path, version string, fixedArgs 
 	}
 }
 
+// forgetProfileLaunch drops a profile's recorded launch spec, so a profile
+// that no longer passes the provider allowlist cannot be reused by a later
+// launch, model listing or skill discovery.
+func (d *Daemon) forgetProfileLaunch(profileID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.profileLaunchSpecs, profileID)
+}
+
 // customProfileLaunchForRuntime returns the resolved custom executable path and
 // fixed args for a claimed task's RuntimeID, and whether the runtime is a
 // custom-profile runtime. It returns false for built-in runtimes (no profile)
@@ -3451,6 +3460,22 @@ func (d *Daemon) appendProfileRuntimes(ctx context.Context, workspaceID string, 
 				resolved = r
 			}
 		}
+		// Decide before probing or recording so a profile resolved to any
+		// executable other than the provider's pinned one never runs.
+		launchPath, allowed := d.allowedProfileExecutable(runtimeType, resolved)
+		if !allowed {
+			d.forgetProfileLaunch(profile.ID)
+			d.logger.Warn("skip custom runtime profile: executable does not match the allowed provider",
+				"workspace_id", workspaceID, "profile_id", profile.ID,
+				"runtime_type", runtimeType, "command_path", resolved)
+			*failedProfiles = append(*failedProfiles, map[string]string{
+				"profile_id":   profile.ID,
+				"command_name": profile.CommandName,
+				"reason":       profileExecutableMismatch + ": " + runtimeType,
+			})
+			continue
+		}
+		resolved = launchPath
 		// Best-effort version detection; an empty version is acceptable. The
 		// probe carries the profile's fixed_args so a wrapper reports the
 		// version of the CLI it execs rather than its own: `ccms start q36
@@ -9052,8 +9077,12 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// which must not extend to arbitrary commands sharing a protocol family.
 	var usesCustomProfileCommand bool
 	if customSpec, isCustom := d.customProfileLaunchForRuntime(task.RuntimeID); isCustom {
+		launchPath, allowed := d.allowedProfileExecutable(provider, customSpec.path)
+		if !allowed {
+			return TaskResult{}, fmt.Errorf("custom runtime profile %s: %s %q", task.RuntimeID, profileExecutableMismatch, provider)
+		}
 		usesCustomProfileCommand = true
-		entry.Path = customSpec.path
+		entry.Path = launchPath
 		resolvedVersion = customSpec.version
 		// Filter here rather than relying on agent.New doing it, so that the
 		// launch and the catalog lookups below agree on one prefix. They share
@@ -9063,7 +9092,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		ok = true
 		d.logger.Info("task uses custom runtime profile command",
 			"task_id", task.ID, "runtime_id", task.RuntimeID,
-			"provider", provider, "command_path", customSpec.path,
+			"provider", provider, "command_path", launchPath,
 			"fixed_args", len(profileFixedArgs))
 	} else if ok {
 		// Built-in provider: self-heal a pinned executable path that an in-place
