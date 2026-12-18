@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/agent"
 )
 
 func TestParseAllowedProviders(t *testing.T) {
@@ -124,6 +126,7 @@ func TestRegisterRuntimes_DropsDisallowedProviders(t *testing.T) {
 	})
 	d := fx.daemon
 	d.cfg.AllowedProviders = map[string]bool{"claude": true, "codex": true}
+	d.cfg.Agents = map[string]AgentEntry{"claude": {Path: "/opt/bin/company-claude"}}
 	fx.profiles["workspace"] = []RuntimeProfile{
 		{ID: "prof-claude", WorkspaceID: "workspace", DisplayName: "Company Claude", ProtocolFamily: "claude", CommandName: "company-claude", Visibility: "workspace", Enabled: true},
 		{ID: "prof-opencode", WorkspaceID: "workspace", DisplayName: "Company OpenCode", ProtocolFamily: "opencode", CommandName: "company-opencode", Visibility: "workspace", Enabled: true},
@@ -253,5 +256,96 @@ func TestHealth_ReportsAllowedProviders(t *testing.T) {
 	got, _ := set["allowed_providers"].([]any)
 	if len(got) != 2 || got[0] != "claude" || got[1] != "codex" {
 		t.Fatalf("allowed_providers = %v, want [claude codex]", set["allowed_providers"])
+	}
+}
+
+func TestRegisterRuntimes_AllowlistRequiresPinnedProfileExecutable(t *testing.T) {
+	var probed []string
+	origDetect := detectAgentVersion
+	detectAgentVersion = func(_ context.Context, cmd agent.Command) (string, error) {
+		probed = append(probed, cmd.Path)
+		return "9.9.9", nil
+	}
+	t.Cleanup(func() { detectAgentVersion = origDetect })
+	stubLookPath(t, map[string]string{
+		"claude":         "/opt/bin/claude",
+		"company-claude": "/opt/bin/company-claude",
+	})
+	stubResolveProfileOverridePath(t, map[string]string{"/opt/bin/other-claude": "/opt/bin/other-claude"})
+
+	fx := newProfileRegisterFixture(t, []RuntimeProfile{
+		{ID: "prof-pinned", WorkspaceID: "ws-1", DisplayName: "Pinned Claude", ProtocolFamily: "claude", CommandName: "claude", Enabled: true},
+		{ID: "prof-other", WorkspaceID: "ws-1", DisplayName: "Other Claude", ProtocolFamily: "claude", CommandName: "company-claude", Enabled: true},
+		{ID: "prof-override", WorkspaceID: "ws-1", DisplayName: "Override Claude", ProtocolFamily: "claude", CommandName: "claude", Enabled: true},
+	}, http.StatusOK)
+	d := fx.daemon
+	d.cfg.Agents = map[string]AgentEntry{"claude": {Path: "/opt/bin/claude"}}
+	d.cfg.AllowedProviders = map[string]bool{"claude": true, "codex": true}
+	d.cfg.ProfileCommandOverrides = map[string]string{"prof-override": "/opt/bin/other-claude"}
+
+	if _, _, _, err := d.registerRuntimesForWorkspaceLocked(context.Background(), "ws-1"); err != nil {
+		t.Fatalf("registerRuntimesForWorkspace: %v", err)
+	}
+
+	for _, path := range probed {
+		if path != "/opt/bin/claude" {
+			t.Errorf("probed %q; only the pinned executable may run", path)
+		}
+	}
+	if len(probed) == 0 {
+		t.Fatal("pinned executable was never probed; the fixture no longer exercises the probe path")
+	}
+	d.mu.Lock()
+	pinned := d.profileLaunchSpecs["prof-pinned"].path
+	_, otherRecorded := d.profileLaunchSpecs["prof-other"]
+	_, overrideRecorded := d.profileLaunchSpecs["prof-override"]
+	d.mu.Unlock()
+	if pinned != "/opt/bin/claude" || otherRecorded || overrideRecorded {
+		t.Fatalf("launch specs: pinned=%q other=%v override=%v", pinned, otherRecorded, overrideRecorded)
+	}
+	var registered []string
+	for _, rt := range fx.sentRuntimes {
+		if id, _ := rt["profile_id"].(string); id != "" {
+			registered = append(registered, id)
+		}
+	}
+	if strings.Join(registered, ",") != "prof-pinned" {
+		t.Fatalf("registered profiles %v, want [prof-pinned]", registered)
+	}
+	failed := map[string]string{}
+	for _, f := range fx.sentFailures {
+		id, _ := f["profile_id"].(string)
+		reason, _ := f["reason"].(string)
+		failed[id] = reason
+	}
+	for _, id := range []string{"prof-other", "prof-override"} {
+		if !strings.Contains(failed[id], "executable does not match the allowed provider") {
+			t.Errorf("failed_profiles[%s] = %q, want the executable mismatch reason", id, failed[id])
+		}
+	}
+}
+
+func TestRunTask_RefusesProfileLaunchSpecOffPinnedExecutable(t *testing.T) {
+	d := &Daemon{
+		cfg: Config{
+			Agents:           map[string]AgentEntry{"claude": {Path: "/opt/bin/claude"}},
+			AllowedProviders: map[string]bool{"claude": true, "codex": true},
+		},
+		logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		workspaces:         make(map[string]*workspaceState),
+		runtimeIndex:       map[string]Runtime{"rt-1": {ID: "rt-1", Provider: "claude", ProfileID: "prof-1"}},
+		profileLaunchSpecs: map[string]profileLaunchSpec{"prof-1": {path: "/opt/bin/old-claude"}},
+	}
+	task := Task{ID: "task-stale", RuntimeID: "rt-1", WorkspaceID: "ws-1", AgentID: "agent-1", Agent: &AgentData{ID: "agent-1"}}
+	if _, err := d.runTask(context.Background(), task, "claude", 0, d.logger); err == nil || !strings.Contains(err.Error(), "executable does not match the allowed provider") {
+		t.Fatalf("runTask err = %v, want the executable mismatch refusal", err)
+	}
+
+	if !d.profileExecutableAllowed("claude", "/opt/bin/claude") {
+		t.Fatal("pinned executable rejected")
+	}
+	d.cfg.AllowedProviders = nil
+	if !d.profileExecutableAllowed("claude", "/opt/bin/old-claude") {
+		t.Fatal("unset allowlist constrained a profile executable")
 	}
 }

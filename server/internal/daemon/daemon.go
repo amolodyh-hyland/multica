@@ -3451,6 +3451,19 @@ func (d *Daemon) appendProfileRuntimes(ctx context.Context, workspaceID string, 
 				resolved = r
 			}
 		}
+		// Decide before probing or recording so a profile resolved to any
+		// executable other than the provider's pinned one never runs.
+		if !d.profileExecutableAllowed(runtimeType, resolved) {
+			d.logger.Warn("skip custom runtime profile: executable does not match the allowed provider",
+				"workspace_id", workspaceID, "profile_id", profile.ID,
+				"runtime_type", runtimeType, "command_path", resolved)
+			*failedProfiles = append(*failedProfiles, map[string]string{
+				"profile_id":   profile.ID,
+				"command_name": profile.CommandName,
+				"reason":       profileExecutableMismatch + ": " + runtimeType,
+			})
+			continue
+		}
 		// Best-effort version detection; an empty version is acceptable. The
 		// probe carries the profile's fixed_args so a wrapper reports the
 		// version of the CLI it execs rather than its own: `ccms start q36
@@ -9052,6 +9065,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// which must not extend to arbitrary commands sharing a protocol family.
 	var usesCustomProfileCommand bool
 	if customSpec, isCustom := d.customProfileLaunchForRuntime(task.RuntimeID); isCustom {
+		if !d.profileExecutableAllowed(provider, customSpec.path) {
+			return TaskResult{}, fmt.Errorf("custom runtime profile %s: %s %q", task.RuntimeID, profileExecutableMismatch, provider)
+		}
 		usesCustomProfileCommand = true
 		entry.Path = customSpec.path
 		resolvedVersion = customSpec.version
