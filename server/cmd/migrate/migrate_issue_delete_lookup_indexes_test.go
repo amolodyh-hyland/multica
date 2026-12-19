@@ -44,6 +44,8 @@ func TestIssueDeleteLookupIndexesMigrationAndPlans(t *testing.T) {
 		`CREATE TABLE issue_child_event (id UUID NOT NULL DEFAULT gen_random_uuid(), workspace_id UUID NOT NULL, parent_id UUID NOT NULL, child_id UUID NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), processed_at TIMESTAMPTZ)`,
 		`CREATE INDEX issue_child_event_pending_idx ON issue_child_event (parent_id, created_at) WHERE processed_at IS NULL`,
 		// The rest of DeleteIssue's graph, reduced to the columns it reads.
+		`CREATE TABLE issue_runtime_override (issue_id UUID NOT NULL)`,
+		`CREATE UNIQUE INDEX issue_runtime_override_issue_idx ON issue_runtime_override (issue_id)`,
 		`CREATE TABLE issue_wakeup (id UUID PRIMARY KEY, issue_id UUID NOT NULL)`,
 		`CREATE TABLE issue_wakeup_receipt (wakeup_id UUID NOT NULL)`,
 		`CREATE TABLE issue_blocker (workspace_id UUID NOT NULL, issue_id UUID NOT NULL, blocker_issue_id UUID NOT NULL)`,
@@ -62,6 +64,7 @@ func TestIssueDeleteLookupIndexesMigrationAndPlans(t *testing.T) {
 	// except every 20th, as legacy rows do.
 	statements = append(statements,
 		`INSERT INTO issue SELECT md5('issue-' || i)::uuid, md5('ws-' || i % 20)::uuid FROM generate_series(1, 2000) i`,
+		`INSERT INTO issue_runtime_override SELECT id FROM issue`,
 		`INSERT INTO comment SELECT md5('comment-' || i || '-' || c)::uuid, md5('issue-' || i)::uuid
 		 FROM generate_series(1, 2000) i, generate_series(1, 5) c`,
 		`INSERT INTO attachment (issue_id, url)
@@ -199,6 +202,7 @@ func TestIssueDeleteLookupIndexesMigrationAndPlans(t *testing.T) {
 		t.Helper()
 		counts := map[string][2]int{}
 		for table, predicate := range map[string]string{
+			"issue_runtime_override":     "issue_id = $1",
 			"task_supplement_capability": "issue_id = $1",
 			"task_supplement":            "issue_id = $1",
 			"issue_unread":               "issue_id = $1",
