@@ -41,6 +41,8 @@ import { commentTriggerPreviewSignature, useCommentTriggerPreview } from "../hoo
 import { useRecipientActions } from "../hooks/use-recipient-actions";
 import { useStopRunsBeforeSend } from "./use-stop-runs-before-send";
 import { useCommentUploads } from "./use-comment-uploads";
+import { useIsGuest } from "@multica/core/permissions";
+import { useCurrentWorkspace } from "@multica/core/paths";
 import { useQuickActionMenu } from "../hooks/use-quick-action-menu";
 
 // Types
@@ -109,6 +111,7 @@ function ReplyInput({
 }: ReplyInputProps) {
   const { t } = useT("issues");
   const { t: tEditor } = useT("editor");
+  const guest = useIsGuest(useCurrentWorkspace()?.id);
   const sendShortcut = useShortcut("send");
   const placeholderText = placeholder ?? t(($) => $.reply.placeholder);
   const editorRef = useRef<ContentEditorRef>(null);
@@ -400,8 +403,9 @@ function ReplyInput({
             debounceMs={100}
             currentIssueId={issueId}
             attachments={pendingAttachments}
-            enableSlashCommands
+            enableSlashCommands={!guest}
             slashCommandMode="command"
+            skillPickerMode="execute"
             quickActionMenu={quickActionMenu}
           />
         </div>

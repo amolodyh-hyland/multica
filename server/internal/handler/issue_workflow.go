@@ -238,10 +238,11 @@ func (h *Handler) workflowStatusCatalog(ctx context.Context, q *db.Queries, wsUU
 		// in_progress onto in_review because both are "started".
 		category, _ := issuestatus.ParseCategory(row.Category)
 		out[row.Key] = issueworkflow.CatalogEntry{
-			Key:      row.Key,
-			Name:     row.Name,
-			Category: category,
-			Archived: row.ArchivedAt.Valid,
+			Key:        row.Key,
+			Name:       row.Name,
+			Category:   category,
+			Archived:   row.ArchivedAt.Valid,
+			ParksAgent: row.ParksAgent,
 		}
 	}
 	return out, nil
@@ -785,7 +786,7 @@ func (h *Handler) UpdateIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load issue statuses")
 		return
 	}
-	if err := issueworkflow.Validate(name, description, steps, current.IsDefault, catalog); err != nil {
+	if err := issueworkflow.ValidateUpdate(name, description, steps, currentSteps, current.IsDefault, catalog); err != nil {
 		writeErrorCode(w, http.StatusBadRequest, "invalid_workflow", err.Error())
 		return
 	}
@@ -1186,8 +1187,13 @@ func (h *Handler) SetIssueWorkflowHandoff(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to read workflow")
 		return
 	}
+	catalog, err := h.workflowStatusCatalog(ctx, qtx, wsUUID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load issue statuses")
+		return
+	}
 	step := issueworkflow.NormalizeHandoff(payloadToStep(chi.URLParam(r, "status"), req.IssueWorkflowStepPayload, def.Steps))
-	if err := issueworkflow.ValidateHandoff(step, def); err != nil {
+	if err := issueworkflow.ValidateHandoffWithCatalog(step, def, catalog); err != nil {
 		writeErrorCode(w, http.StatusBadRequest, "invalid_handoff", err.Error())
 		return
 	}

@@ -86,7 +86,17 @@ func TestKnowledgeStatusQueueDispatchAndReportScope(t *testing.T) {
 		return req
 	}
 	results := knowledge.UnverifiedStatuses(request.Bindings, "busy")
-	testutil.Call(t, testHandler.ReportKnowledgeStatus, report("foreign-machine", map[string]any{"results": results})).Want(403)
+	var denied struct {
+		Error string `json:"error"`
+	}
+	testutil.Call(t, testHandler.ReportKnowledgeStatus, report("foreign-machine", map[string]any{"results": results})).Want(http.StatusNotFound).JSON(&denied)
+	if denied.Error != "runtime not found" {
+		t.Fatalf("foreign daemon response disclosed runtime state: %+v", denied)
+	}
+	pending, _, err := testHandler.KnowledgeStatusStore.read(context.Background(), runtimeID)
+	if err != nil || pending == nil || pending.State != "running" || len(pending.Results) != 0 {
+		t.Fatalf("foreign daemon changed the active request: %+v, %v", pending, err)
+	}
 	invalid := map[string]any{"results": []map[string]any{{"resource_id": "resource1", "reference_hash": ref.ContentHash, "status": "available", "reason": "checked", "content": "PRIVATE FILE CONTENT"}}}
 	testutil.Call(t, testHandler.ReportKnowledgeStatus, report(daemonID, invalid)).Want(400)
 	testutil.Call(t, testHandler.ReportKnowledgeStatus, report(daemonID, map[string]any{"results": results})).Want(200)
