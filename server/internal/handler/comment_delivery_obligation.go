@@ -325,6 +325,12 @@ func (h *Handler) dispatchClaimedCommentDelivery(ctx context.Context, obligation
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return DispatchDeferred, ReasonDeferred
 	}
+	if err == nil {
+		// An issue runtime override can run the target when its default cannot.
+		if target, err = service.ResolveIssueAgentRuntime(ctx, h.Queries, issue.ID, target); err != nil {
+			return DispatchDeferred, ReasonDeferred
+		}
+	}
 	status, reason, retry := DispatchBlocked, ReasonInvocationNotAllowed, false
 	switch {
 	case err != nil || target.ArchivedAt.Valid:
