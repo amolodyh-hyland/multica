@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // Uses only the package's disposable database fixture and fake Composio SDK.
@@ -28,14 +29,14 @@ func TestConnectedApps_AllowlistAndAppsRollbackTogether(t *testing.T) {
 			}
 			body := fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN IF %s = '%s'::uuid THEN RAISE EXCEPTION 'owned atomicity fixture'; END IF; RETURN NEW; END $$`, ident, condition, f.agentID)
-			if _, err := testPool.Exec(ctx, body); err != nil {
+			if err := testutil.ExecDDL(ctx, testPool, body); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
-				testPool.Exec(ctx, "DROP TRIGGER IF EXISTS "+ident+" ON "+table)
-				testPool.Exec(ctx, "DROP FUNCTION IF EXISTS "+ident+"()")
+				_ = testutil.ExecDDL(context.Background(), testPool, "DROP TRIGGER IF EXISTS "+ident+" ON "+table)
+				_ = testutil.ExecDDL(context.Background(), testPool, "DROP FUNCTION IF EXISTS "+ident+"()")
 			})
-			if _, err := testPool.Exec(ctx, "CREATE TRIGGER "+ident+" BEFORE "+event+" ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+ident+"()"); err != nil {
+			if err := testutil.ExecDDL(ctx, testPool, "CREATE TRIGGER "+ident+" BEFORE "+event+" ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+ident+"()"); err != nil {
 				t.Fatal(err)
 			}
 			var w *httptest.ResponseRecorder
