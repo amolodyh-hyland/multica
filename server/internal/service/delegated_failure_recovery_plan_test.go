@@ -37,7 +37,7 @@ func TestPendingRecoveryScanReadsNoRunsForClosedIssues(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
 
-	for _, table := range []string{"comment", "issue", "issue_status", "agent", "agent_task_queue", "squad", "squad_member"} {
+	for _, table := range []string{"comment", "issue", "issue_status", "agent", "agent_task_queue", "squad", "squad_member", "issue_runtime_override"} {
 		if _, err := conn.Exec(ctx, fmt.Sprintf("CREATE TABLE %s (LIKE public.%s INCLUDING ALL)", table, table)); err != nil {
 			t.Fatal(err)
 		}

@@ -43,13 +43,18 @@ func TestSystemWakeupOverlayPreparedOutsideBindingTransaction(t *testing.T) {
 			defer cancel()
 			ws := parseTestUUID(t, f.WorkspaceID)
 			f.Exec(t, "UPDATE issue SET status='in_progress',assignee_type='agent',assignee_id=$2 WHERE id=$1", issue, agent)
-			f.Issue(t, "closed child", testutil.Cols{"parent_issue_id": issue, "status": "done"})
+			child := f.Issue(t, "child", testutil.Cols{"parent_issue_id": issue, "status": "in_progress"})
 			f.Cleanup(t, "DELETE FROM issue_child_event WHERE parent_id=$1", issue)
 			rule, err := f.q.CreateSystemWakeup(ctx, db.CreateSystemWakeupParams{ID: dbid.NewV7(), WorkspaceID: ws, IssueID: issue,
 				EventTypes: []string{"issue.status_changed"}, Condition: childDoneCondition, Enabled: true, SystemRule: systemRuleText(SystemRuleChildDone)})
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Only a close seen after the rule exists wakes the assignee.
+			if err := s.ProcessChildEvents(ctx, issue); err != nil {
+				t.Fatal(err)
+			}
+			f.Exec(t, "UPDATE issue SET status='done' WHERE id=$1", child)
 			release := make(chan struct{})
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
@@ -58,7 +63,7 @@ func TestSystemWakeupOverlayPreparedOutsideBindingTransaction(t *testing.T) {
 			s.Tasks.Composio = builder
 			s.Tasks.FeatureFlags = composioMCPAppsTestFlags(true)
 			done := make(chan error, 1)
-			go func() { done <- s.dispatchSystem(ctx, rule) }()
+			go func() { done <- s.ProcessChildEvents(ctx, issue) }()
 			select {
 			case <-builder.entered:
 			case err := <-done:
