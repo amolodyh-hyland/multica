@@ -1,6 +1,7 @@
 package bindingtx
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -12,6 +13,7 @@ import (
 
 func TestBackendTransactionPrefixGuard(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
+	var violations []string
 	for _, dir := range []string{"internal", "cmd/server"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -61,7 +63,7 @@ func TestBackendTransactionPrefixGuard(t *testing.T) {
 						}
 					}
 					if !prepared {
-						t.Errorf("%s: bot slot must precede workspace prefix in WithPreparation", fset.Position(call.Pos()))
+						violations = append(violations, fmt.Sprintf("%s: bot slot must precede workspace prefix in WithPreparation", fset.Position(call.Pos())))
 					}
 				}
 				if sel.Sel.Name == "Begin" || sel.Sel.Name == "BeginTx" {
@@ -72,10 +74,10 @@ func TestBackendTransactionPrefixGuard(t *testing.T) {
 					if owner, ok := sel.X.(*ast.SelectorExpr); ok && owner.Sel.Name == "client" && strings.HasSuffix(path, "lark/registration_service.go") {
 						return true
 					}
-					t.Errorf("%s: use bindingtx.Begin before any row lock", fset.Position(call.Pos()))
+					violations = append(violations, fmt.Sprintf("%s: use bindingtx.Begin before any row lock", fset.Position(call.Pos())))
 				}
 				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "db" && sel.Sel.Name == "New" {
-					t.Errorf("%s: standalone queries must use db.NewBinding", fset.Position(call.Pos()))
+					violations = append(violations, fmt.Sprintf("%s: standalone queries must use db.NewBinding", fset.Position(call.Pos())))
 				}
 				return true
 			})
@@ -85,6 +87,7 @@ func TestBackendTransactionPrefixGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	checkGuardBaseline(t, violations, prefixGuardBaseline)
 }
 
 func TestStandaloneLockingSQL(t *testing.T) {

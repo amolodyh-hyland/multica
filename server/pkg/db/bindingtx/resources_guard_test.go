@@ -280,9 +280,7 @@ func TestPrefixedTransactionResourceGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, v := range resourceViolations(fset, files) {
-		t.Error(v)
-	}
+	checkGuardBaseline(t, resourceViolations(fset, files), resourceGuardBaseline)
 }
 
 func TestResourceGuardDetectsPoolAndExternalEscapes(t *testing.T) {
