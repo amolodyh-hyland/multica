@@ -89,16 +89,15 @@ func PublicAPIUserPAT(queries publicAPIPATQueryer) func(http.Handler) http.Handl
 				return
 			}
 			userID := util.UUIDToString(pat.UserID)
-			if err := auth.CheckAccountNotDeleted(r.Context(), userID); err != nil {
-				if errors.Is(err, auth.ErrAccountDeleted) {
+			if err := auth.CheckAccountState(r.Context(), userID); err != nil {
+				switch {
+				case errors.Is(err, auth.ErrAccountDeleted):
 					publicapiv1.WriteProblem(w, r, http.StatusUnauthorized, auth.AccountDeletedCode, auth.AccountDeletedError)
-				} else {
+				case errors.Is(err, auth.ErrAccountSuspended):
+					publicapiv1.WriteProblem(w, r, http.StatusForbidden, "account_disabled", auth.AccountSuspendedError)
+				default:
 					publicapiv1.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "failed to verify account access")
 				}
-				return
-			}
-			if auth.IsTemporarilyDisabledUser(userID, "") {
-				publicapiv1.WriteProblem(w, r, http.StatusForbidden, "account_disabled", auth.TemporarilyDisabledUserError)
 				return
 			}
 			if err := auth.CheckUserAccess(r.Context(), userID, ""); err != nil {

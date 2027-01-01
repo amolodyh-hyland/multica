@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -20,12 +22,13 @@ import (
 func uuidToString(u pgtype.UUID) string { return util.UUIDToString(u) }
 
 // rejectDeniedUser writes the response and returns true when the
-// authenticated user's account has been deleted, is temporarily disabled, or
-// is outside ACCESS_ALLOWED_EMAILS. email is the credential's own email claim
+// authenticated user's account has been deleted, is suspended, or is outside
+// ACCESS_ALLOWED_EMAILS. email is the credential's own email claim
 // when it carries one; otherwise the allowlist resolves it from userID.
 func rejectDeniedUser(w http.ResponseWriter, r *http.Request, userID, email, authPath string) bool {
-	if err := auth.CheckAccountNotDeleted(r.Context(), userID); err != nil {
-		if errors.Is(err, auth.ErrAccountDeleted) {
+	if err := auth.CheckAccountState(r.Context(), userID); err != nil {
+		switch {
+		case errors.Is(err, auth.ErrAccountDeleted):
 			slog.Info(
 				"auth: deleted account rejected",
 				"path", r.URL.Path,
@@ -35,20 +38,18 @@ func rejectDeniedUser(w http.ResponseWriter, r *http.Request, userID, email, aut
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			w.Write([]byte(auth.AccountDeletedBody))
-			return true
+		case errors.Is(err, auth.ErrAccountSuspended):
+			slog.Warn(
+				"auth: suspended account rejected",
+				"path", r.URL.Path,
+				"user_id", userID,
+				"auth_path", authPath,
+			)
+			writeError(w, http.StatusForbidden, auth.AccountSuspendedError)
+		default:
+			slog.Error("auth: account state check failed", "path", r.URL.Path, "user_id", userID, "error", err)
+			writeError(w, http.StatusServiceUnavailable, "failed to verify account access")
 		}
-		slog.Error("auth: account state check failed", "path", r.URL.Path, "user_id", userID, "error", err)
-		writeError(w, http.StatusServiceUnavailable, "failed to verify account access")
-		return true
-	}
-	if auth.IsTemporarilyDisabledUser(userID, email) {
-		slog.Warn(
-			"auth: temporarily disabled user rejected",
-			"path", r.URL.Path,
-			"user_id", userID,
-			"auth_path", authPath,
-		)
-		writeError(w, http.StatusForbidden, auth.TemporarilyDisabledUserError)
 		return true
 	}
 	if err := auth.CheckUserAccess(r.Context(), userID, email); err != nil {
@@ -213,7 +214,14 @@ func authWithPATQueryer(queries *db.Queries, patQueries authPATQueryer, patCache
 				// client tried to send.
 				r.Header.Set("X-Actor-Source", "task_token")
 				run := NewTaskRun(tt.UserID, tt.AgentOwnerID, tt.OriginatorUserID, tt.AccountableUserID)
-				ctx := WithAuthCredential(WithTaskRun(r.Context(), run), AuthCredential{Kind: AuthCredentialTaskToken})
+				ctx := WithPrincipal(r.Context(), Principal{
+					CredentialType: CredentialTaskToken,
+					CredentialRef:  uuidToString(tt.TaskID),
+					UserID:         userID,
+					AgentID:        uuidToString(tt.AgentID),
+					TaskID:         uuidToString(tt.TaskID),
+				})
+				ctx = WithAuthCredential(WithTaskRun(ctx, run), AuthCredential{Kind: AuthCredentialTaskToken})
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
@@ -234,7 +242,8 @@ func authWithPATQueryer(queries *db.Queries, patQueries authPATQueryer, patCache
 					return
 				}
 				r.Header.Set("X-User-ID", patAuth.UserID)
-				ctx := WithAuthCredential(withPersonalAccessToken(r.Context(), patAuth), AuthCredential{Kind: AuthCredentialPersonalAccess, Scopes: patAuth.Scopes, ScopeWorkspaceID: patAuth.ScopeWorkspaceID})
+				ctx := WithPrincipal(r.Context(), patPrincipal(patAuth))
+				ctx = WithAuthCredential(withPersonalAccessToken(ctx, patAuth), AuthCredential{Kind: AuthCredentialPersonalAccess, Scopes: patAuth.Scopes, ScopeWorkspaceID: patAuth.ScopeWorkspaceID})
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
@@ -279,14 +288,52 @@ func authWithPATQueryer(queries *db.Queries, patQueries authPATQueryer, patCache
 			// login. No-op until the session drops below half its TTL
 			// (MUL-7436).
 			r = renewCookieSession(w, r, claims, fromCookie, cfSigner)
+
 			credentialKind := AuthCredentialJWT
 			if auth.HasInteractiveSessionProvenance(claims) {
 				credentialKind = AuthCredentialSessionJWT
 			}
-			ctx := WithAuthCredential(r.Context(), AuthCredential{Kind: credentialKind})
+			ctx := WithPrincipal(r.Context(), sessionPrincipal(claims, fromCookie))
+			ctx = WithAuthCredential(ctx, AuthCredential{Kind: credentialKind})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// sessionPrincipal describes a request authenticated by a login session JWT.
+// The session is referenced by a digest of its `sid`, which groups one
+// login's requests without putting a value the CSRF binding uses into logs.
+func sessionPrincipal(claims jwt.MapClaims, fromCookie bool) Principal {
+	sub, _ := claims["sub"].(string)
+	client, _ := claims[auth.SessionClientClaim].(string)
+	p := Principal{
+		CredentialType: CredentialSessionBearer,
+		UserID:         sub,
+		Client:         client,
+	}
+	if fromCookie {
+		p.CredentialType = CredentialSessionCookie
+	}
+	if sid, _ := claims["sid"].(string); sid != "" {
+		sum := sha256.Sum256([]byte(sid))
+		p.CredentialRef = "sid:" + hex.EncodeToString(sum[:8])
+	}
+	return p
+}
+
+// patPrincipal describes a request authenticated by a mul_ personal access
+// token or a moa_ MCP OAuth access token. Both are referenced by their
+// public prefix, the same value the token list shows.
+func patPrincipal(pat PATAuth) Principal {
+	p := Principal{
+		CredentialType: CredentialPAT,
+		CredentialRef:  pat.TokenPrefix,
+		UserID:         pat.UserID,
+	}
+	if pat.AuthType == "oauth" {
+		p.CredentialType = CredentialMCPOAuth
+	}
+	return p
 }
 
 // extractToken returns the bearer token and whether it came from a cookie.
@@ -307,7 +354,7 @@ func extractToken(r *http.Request) (token string, fromCookie bool) {
 }
 
 // resolvePAT validates a raw mul_ Personal Access Token against patCache and
-// Postgres, applies deleted/disabled/allowlist checks, and returns its verified
+// Postgres, applies deleted/suspended/allowlist checks, and returns its verified
 // authorization metadata. Writes an HTTP error and returns ok=false on failure.
 func resolvePAT(w http.ResponseWriter, r *http.Request, queries authPATQueryer, patCache *auth.PATCache, tokenString, authPath string) (PATAuth, bool) {
 	hash := auth.HashToken(tokenString)
@@ -456,7 +503,8 @@ func MCPAuthWithPublicURL(queries *db.Queries, patCache *auth.PATCache, publicAP
 
 			r.Header.Set("X-User-ID", patAuth.UserID)
 			r.Header.Set("X-Actor-Source", "mcp")
-			next.ServeHTTP(w, r.WithContext(withPersonalAccessToken(r.Context(), patAuth)))
+			ctx := WithPrincipal(r.Context(), patPrincipal(patAuth))
+			next.ServeHTTP(w, r.WithContext(withPersonalAccessToken(ctx, patAuth)))
 		})
 	}
 }

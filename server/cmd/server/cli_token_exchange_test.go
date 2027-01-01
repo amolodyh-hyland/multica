@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/auth"
-	publicapiv1 "github.com/multica-ai/multica/server/pkg/publicapi/v1"
 )
 
 func TestCliTokenExchangeRejectsTaskTokenBeforePATIssuance(t *testing.T) {
@@ -22,8 +22,11 @@ func TestCliTokenExchangeRejectsTaskTokenBeforePATIssuance(t *testing.T) {
 	taskID := ensureAgentTask(t, agentID)
 	taskToken := mintAgentTaskToken(t, agentID, taskID, testUserID)
 
+	// The router's human-only guard refuses task tokens on both issuance
+	// routes before the handlers' own credential checks run; those checks and
+	// their problem codes are covered by the handler package tests.
 	cliResponse := cliTokenExchangeRequest(t, http.MethodPost, "/api/cli-token", taskToken, nil)
-	cliBody := assertCliTokenProblem(t, cliResponse, http.StatusForbidden, "cli_token_issuer_not_allowed")
+	cliBody := assertCliTokenHumanOnly(t, cliResponse)
 	var exchanged struct {
 		Token string `json:"token"`
 	}
@@ -39,7 +42,29 @@ func TestCliTokenExchangeRejectsTaskTokenBeforePATIssuance(t *testing.T) {
 		"workspace_id": testWorkspaceID,
 		"scopes":       []string{"issues:read"},
 	})
-	assertCliTokenProblem(t, patResponse, http.StatusForbidden, "pat_issuer_not_allowed")
+	assertCliTokenHumanOnly(t, patResponse)
+}
+
+func assertCliTokenHumanOnly(t *testing.T, response *http.Response) []byte {
+	t.Helper()
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d; body=%s", response.StatusCode, http.StatusForbidden, body)
+	}
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &refusal); err != nil {
+		t.Fatalf("decode refusal: %v; body=%s", err, body)
+	}
+	if !strings.HasPrefix(refusal.Error, "only a person signed in to Multica can do this") {
+		t.Fatalf("refusal error = %q, want the human-only message", refusal.Error)
+	}
+	return body
 }
 
 func TestCliTokenExchangeSessionCanIssueScopedPAT(t *testing.T) {
@@ -119,27 +144,4 @@ func cliTokenExchangeRequest(t *testing.T, method, path, bearer string, body any
 		t.Fatalf("send request: %v", err)
 	}
 	return response
-}
-
-func assertCliTokenProblem(t *testing.T, response *http.Response, status int, code string) []byte {
-	t.Helper()
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read response body: %v", err)
-	}
-	if response.StatusCode != status {
-		t.Fatalf("status = %d, want %d; body=%s", response.StatusCode, status, body)
-	}
-	if got := response.Header.Get("Content-Type"); got != publicapiv1.ProblemContentType {
-		t.Fatalf("Content-Type = %q, body=%s", got, body)
-	}
-	var problem publicapiv1.Problem
-	if err := json.Unmarshal(body, &problem); err != nil {
-		t.Fatalf("decode problem: %v; body=%s", err, body)
-	}
-	if problem.Status != status || problem.Code != code || problem.RequestID == "" {
-		t.Fatalf("problem = %+v, want status=%d code=%q and request id", problem, status, code)
-	}
-	return body
 }

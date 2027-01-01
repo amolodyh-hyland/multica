@@ -39,13 +39,20 @@ describe("parseDeepLink", () => {
 
   it("keeps an instance-bearing web issue URL for renderer validation", () => {
     const url = "multica://open/issue?url=" + encodeURIComponent("https://tasks.example/acme/issues/ACM-1#comment-c1");
-    expect(parseDeepLink(url)).toEqual({ kind: "web-issue", url });
+    expect(parseDeepLink(url)).toEqual({ kind: "web-url", url });
   });
 
   it("keeps an instance-bearing chat URL for renderer validation", () => {
     const url = "multica://open/chat?url=" + encodeURIComponent("https://tasks.example/acme/chat?session=chat-1");
-    expect(parseDeepLink(url)).toEqual({ kind: "web-chat", url });
+    expect(parseDeepLink(url)).toEqual({ kind: "web-url", url });
     expect(parseDeepLink("multica://open/chat/extra")).toBeNull();
+  });
+
+  it("keeps project, doc, and settings web URLs for renderer validation", () => {
+    for (const path of ["project", "doc", "settings"]) {
+      const url = `multica://open/${path}?url=` + encodeURIComponent("https://tasks.example/acme/projects/p1");
+      expect(parseDeepLink(url)).toEqual({ kind: "web-url", url });
+    }
   });
 
   it("keeps the open workspace's legacy issue destination distinct", () => {

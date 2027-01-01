@@ -94,17 +94,21 @@ func TestUploadFolderSnapshotInsertFailureCleansStoredObject(t *testing.T) {
 	functionName := "folder_insert_failure_fn_" + suffix
 	triggerName := "folder_insert_failure_" + suffix
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), fmt.Sprintf("DROP TRIGGER IF EXISTS %s ON attachment", triggerName))
-		_, _ = testPool.Exec(context.Background(), fmt.Sprintf("DROP FUNCTION IF EXISTS %s()", functionName))
+		_ = testutil.ExecDDL(context.Background(), testPool, fmt.Sprintf("DROP TRIGGER IF EXISTS %s ON attachment", triggerName))
+		_ = testutil.ExecDDL(context.Background(), testPool, fmt.Sprintf("DROP FUNCTION IF EXISTS %s()", functionName))
 	})
-	dbfx.Exec(t, fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+	if err := testutil.ExecDDL(context.Background(), testPool, fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'forced folder attachment insert failure';
 END;
-$$;`, functionName))
-	dbfx.Exec(t, fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON attachment
+$$;`, functionName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.ExecDDL(context.Background(), testPool, fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON attachment
 FOR EACH ROW WHEN (NEW.workspace_id = '%s'::uuid AND NEW.chat_session_id = '%s'::uuid)
-EXECUTE FUNCTION %s();`, triggerName, testWorkspaceID, sessionID, functionName))
+EXECUTE FUNCTION %s();`, triggerName, testWorkspaceID, sessionID, functionName)); err != nil {
+		t.Fatal(err)
+	}
 	original := testHandler.Storage
 	store := &cleanupFolderStorage{}
 	testHandler.Storage = store

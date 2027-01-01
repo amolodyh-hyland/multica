@@ -190,7 +190,11 @@ func TestIssueRuntimeReassignmentAndTeardown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	_, err = service.TeardownRuntime(ctx, db.New(tx), parseUUID(old), service.RuntimeTeardownOptions{CancelNonTerminalTasks: true})
+	target, err := service.LockRuntimeTeardown(ctx, db.New(tx), parseUUID(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.TeardownRuntime(ctx, db.New(tx), target, service.RuntimeTeardownOptions{CancelNonTerminalTasks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
