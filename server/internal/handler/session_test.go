@@ -242,8 +242,9 @@ func requireSplitLoginSessions(t *testing.T, cookieToken, bodyToken string) {
 func TestRefreshSession_BearerRenewalDropsTheBrowserLoginMarker(t *testing.T) {
 	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"sub": testUserID, "email": handlerTestEmail, "sid": "sid-login",
-		"exp":                   time.Now().Add(auth.AuthRenewThreshold() / 2).Unix(),
-		auth.SessionClientClaim: auth.SessionClientLogin,
+		"exp":                       time.Now().Add(auth.AuthRenewThreshold() / 2).Unix(),
+		auth.SessionClientClaim:     auth.SessionClientLogin,
+		auth.SessionProvenanceClaim: auth.InteractiveSessionProvenance,
 	}).SignedString(auth.JWTSecret())
 	if err != nil {
 		t.Fatalf("sign: %v", err)
