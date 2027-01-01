@@ -427,7 +427,7 @@ WITH body AS (
   UNION ALL SELECT concat_ws(' ', doc.content) FROM doc WHERE doc.workspace_id = $2
   UNION ALL SELECT concat_ws(' ', doc_version.content, doc_version.message) FROM doc_version WHERE doc_version.workspace_id = $2
   UNION ALL SELECT concat_ws(' ', doc_comment.content) FROM doc_comment WHERE doc_comment.workspace_id = $2
-  UNION ALL SELECT concat_ws(' ', project.icon, project.description, project.checkin_instructions, project.checkin_last_note) FROM project WHERE project.workspace_id = $2
+  UNION ALL SELECT concat_ws(' ', project.icon, project.description, project.instructions, project.checkin_instructions, project.checkin_last_note) FROM project WHERE project.workspace_id = $2
   UNION ALL SELECT concat_ws(' ', project_member_chat.checkin_instructions, project_member_chat.checkin_last_note) FROM project_member_chat WHERE project_member_chat.workspace_id = $2
   UNION ALL SELECT concat_ws(' ', project_resource.resource_ref) FROM project_resource WHERE project_resource.workspace_id = $2
   UNION ALL SELECT concat_ws(' ', project_channel_post.body) FROM project_channel_post WHERE project_channel_post.workspace_id = $2

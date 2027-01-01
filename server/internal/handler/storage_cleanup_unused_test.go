@@ -391,6 +391,7 @@ var storageCleanupIgnoredColumns = map[string]string{
 	"issue_status.description":                       "plain text",
 	"mcp_call_log.error_message":                     "log",
 	"mcp_call_log.summary":                           "log",
+	"public_delegation_result.snapshot":              "audit record of a text result already returned",
 	"runtime_profile.description":                    "plain text",
 	"runtime_rate_limit.snapshot":                    "usage figures",
 	"task_message.content":                           "log of a run",
