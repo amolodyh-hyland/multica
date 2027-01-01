@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runtimeapps"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // timeOutOverlayRead makes one of the overlay's reads hit a lock timeout, as it
@@ -80,25 +84,34 @@ func connectApp(t *testing.T, f *testutil.Fixture, agentID string) {
 	})
 }
 
+// failingOverlay stands in for connected apps whose reads fail.
+type failingOverlay struct{ calls int }
+
+func (b *failingOverlay) BuildTaskOverlay(context.Context, pgtype.UUID, db.Agent) (runtimeapps.MCPOverlayResult, error) {
+	b.calls++
+	return runtimeapps.MCPOverlayResult{}, errors.New("connected apps cannot be read")
+}
+
+// A system wakeup prepares its overlay before the binding transaction (see
+// TestSystemWakeupOverlayPreparedOutsideBindingTransaction), so the failed read
+// happens in the builder rather than inside the enqueue transaction.
 func TestSystemWakeupRunsWhenConnectedAppsCannotBeRead(t *testing.T) {
-	for _, query := range overlayReads {
-		t.Run(query, func(t *testing.T) {
-			c := newChildWave(t)
-			connectApp(t, c.Fixture, c.agent)
-			child := c.child(t, "in_progress", 0)
-			c.pass(t)
-			seen := timeOutOverlayRead(t, c.s.Tasks, c.Fixture, query)
-			c.set(t, child, "done")
-			c.pass(t)
-			if *seen == 0 {
-				t.Fatalf("%s was not read", query)
-			}
-			if n := c.Count(t, "SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND runtime_mcp_overlay IS NOT NULL", c.issue); n != 0 {
-				t.Errorf("%d runs kept an overlay from failed reads", n)
-			}
-			c.woke(t, "a failed read of connected apps", 1)
-		})
+	c := newChildWave(t)
+	connectApp(t, c.Fixture, c.agent)
+	child := c.child(t, "in_progress", 0)
+	c.pass(t)
+	builder := &failingOverlay{}
+	c.s.Tasks.Composio = builder
+	c.s.Tasks.FeatureFlags = composioMCPAppsTestFlags(true)
+	c.set(t, child, "done")
+	c.pass(t)
+	if builder.calls == 0 {
+		t.Fatal("connected apps were not read")
 	}
+	if n := c.Count(t, "SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND runtime_mcp_overlay IS NOT NULL", c.issue); n != 0 {
+		t.Errorf("%d runs kept an overlay from failed reads", n)
+	}
+	c.woke(t, "a failed read of connected apps", 1)
 }
 
 func TestChatSupplementHandoffWhenConnectedAppsCannotBeRead(t *testing.T) {
