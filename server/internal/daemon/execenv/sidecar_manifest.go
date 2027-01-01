@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/multica-ai/multica/server/internal/util"
 )
 
 // sidecarManifestFile is the on-disk JSON Prepare writes into envRoot to
@@ -428,22 +430,114 @@ func writeSidecarManifest(envRoot string, m *sidecarManifest) error {
 // An empty envRoot or missing manifest is a no-op. Pair with CleanupRuntimeConfig,
 // which restores the runtime brief; this function handles the sidecar tree.
 func CleanupSidecars(envRoot string) error {
+	return cleanupSidecars(envRoot, "", "")
+}
+
+// readSidecarManifest reads the manifest writeSidecarManifest left in envRoot.
+// A missing one is reported as fs.ErrNotExist.
+func readSidecarManifest(envRoot string) (sidecarManifest, error) {
+	var m sidecarManifest
+	path := filepath.Join(envRoot, sidecarManifestFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return m, fmt.Errorf("read sidecar manifest %s: %w", path, err)
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return m, fmt.Errorf("parse sidecar manifest %s: %w", path, err)
+	}
+	return m, nil
+}
+
+// A skills parent identifies a managed reuse. In-place teardown deliberately
+// has a separate scope: the user's workdir is outside the scratch directory.
+// Reuse only narrows which manifest entries are eligible; every removal still
+// goes through the ownership-verified rollback, so agent additions inside a
+// managed skill directory are retained as conflicts rather than reclaimed.
+func cleanupSidecars(envRoot, skillsParent, workspacesRoot string) error {
 	if envRoot == "" {
 		return nil
 	}
 	manifestPath := filepath.Join(envRoot, sidecarManifestFile)
-	data, err := os.ReadFile(manifestPath)
+	m, err := readSidecarManifest(envRoot)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("read sidecar manifest %s: %w", manifestPath, err)
-	}
-	var m sidecarManifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return fmt.Errorf("parse sidecar manifest %s: %w", manifestPath, err)
+		return err
 	}
 
+	if skillsParent == "" {
+		return rollBackManifest(m, manifestPath)
+	}
+
+	// Older Cursor manifests can include an enclosing repository's config.
+	// Never use those entries as authority to delete outside this environment.
+	// Both the original and the resolved spelling occur in the same manifest
+	// when the workspace is reached through a junction or a symlink.
+	resolved, err := util.ResolveSymlinks(envRoot)
+	if err != nil {
+		return err
+	}
+	opened, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+
+	// Prepare writes under the configured workspaces root, while Reuse gets
+	// the canonical workdir. Verify the alias once against the resolved
+	// directory. Never resolve a manifest entry itself: a replacement link
+	// does not give us ownership of the file it points to.
+	prefixes := []string{envRoot, resolved}
+	if workspacesRoot != "" {
+		base, err := util.ResolveSymlinks(workspacesRoot)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(base, resolved)
+		if err != nil || !filepath.IsLocal(rel) || rel == "." {
+			return fmt.Errorf("reused environment is outside the workspaces root")
+		}
+		alias := filepath.Join(workspacesRoot, rel)
+		if alias != envRoot && alias != resolved {
+			info, err := os.Stat(alias)
+			if err != nil || !os.SameFile(opened, info) {
+				return fmt.Errorf("workspace alias %q does not identify the reused environment", alias)
+			}
+			prefixes = append(prefixes, alias)
+		}
+	}
+
+	for _, paths := range []*[]string{&m.Files, &m.Dirs} {
+		local := (*paths)[:0]
+		for _, path := range *paths {
+			if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+				return fmt.Errorf("invalid sidecar path %q", path)
+			}
+			for _, prefix := range prefixes {
+				rel, err := filepath.Rel(prefix, path)
+				if err == nil && filepath.IsLocal(rel) && rel != "." {
+					local = append(local, path)
+					break
+				}
+			}
+		}
+		*paths = local
+	}
+
+	// A recorded directory replaced with a link is no longer ours to remove.
+	// Check before the first deletion; the rollback re-verifies each entry.
+	for _, dir := range m.Dirs {
+		info, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect managed directory %s: %w", dir, err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeIrregular != 0 {
+			return fmt.Errorf("managed directory %s was replaced", dir)
+		}
+	}
 	return rollBackManifest(m, manifestPath)
 }
 

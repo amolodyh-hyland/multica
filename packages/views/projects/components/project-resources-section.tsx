@@ -169,10 +169,13 @@ const chipClassName = cn(
 export function ProjectResourcesSection({
   projectId,
   readOnly = false,
+  defaultOpen = true,
 }: {
   projectId: string;
   /** Lists the resources without adding, editing or removing (a guest's view). */
   readOnly?: boolean;
+  /** Initial expanded state for the collapsible section header. */
+  defaultOpen?: boolean;
 }) {
   const { t } = useT("projects");
   const wsId = useWorkspaceId();
@@ -243,6 +246,7 @@ export function ProjectResourcesSection({
       <ProjectKnowledgeSection projectId={projectId} resources={knowledgeResources} runtimes={runtimes} readOnly={readOnly} />
     <ObjectSection
       collapsible
+      defaultOpen={defaultOpen}
       title={t(($) => $.resources.section_header)}
       count={executionResources.length > 0 ? executionResources.length : undefined}
       action={

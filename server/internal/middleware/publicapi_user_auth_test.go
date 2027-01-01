@@ -117,12 +117,12 @@ func TestPublicAPIUserPATEnforcesAccountAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			accountLookups := 0
 			previousStates := auth.ActiveAccountStates()
-			auth.SetAccountStates(auth.NewAccountStates(nil, func(_ context.Context, gotUserID string) (bool, error) {
+			auth.SetAccountStates(auth.NewAccountStates(nil, func(_ context.Context, gotUserID string) (auth.AccountState, error) {
 				accountLookups++
 				if gotUserID != util.UUIDToString(userID) {
 					t.Errorf("account lookup user = %q", gotUserID)
 				}
-				return tc.deleted, tc.accountErr
+				return auth.AccountStateOf(tc.deleted, false), tc.accountErr
 			}))
 			t.Cleanup(func() { auth.SetAccountStates(previousStates) })
 			emailLookups := 0

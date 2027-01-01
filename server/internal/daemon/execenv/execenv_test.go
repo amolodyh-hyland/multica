@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/util"
 )
 
 func testLogger() *slog.Logger {
@@ -1084,6 +1086,108 @@ func TestReuseRefreshesSkillsWithoutDuplicating(t *testing.T) {
 	}
 }
 
+// TestReuseThroughLinkedWorkspacesRootRefreshesSkills covers a workspaces root
+// reached through a link: Prepare records its writes under the link spelling,
+// while the daemon hands Reuse the resolved workdir. The prior writes are still
+// the environment's own and must be rolled back, not skipped as external.
+func TestReuseThroughLinkedWorkspacesRootRefreshesSkills(t *testing.T) {
+	t.Parallel()
+	assertReuseThroughLinkedRootRefreshesSkills(t, func(t *testing.T, link, target string) {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	})
+}
+
+func assertReuseThroughLinkedRootRefreshesSkills(t *testing.T, link func(t *testing.T, link, target string)) {
+	t.Helper()
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real")
+	if err := os.Mkdir(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkedRoot := filepath.Join(base, "linked")
+	link(t, linkedRoot, realRoot)
+	task := TaskContextForEnv{
+		IssueID:      "reuse-linked-root",
+		ProjectID:    "project",
+		ProjectTitle: "Original",
+		AgentSkills:  []SkillContextForEnv{{Name: "Issue Review", Content: "First."}},
+	}
+	env, err := Prepare(PrepareParams{
+		WorkspacesRoot: linkedRoot,
+		WorkspaceID:    "ws-reuse-linked",
+		TaskID:         "21112222-3333-4444-5555-666677778888",
+		Provider:       "cursor",
+		Task:           task,
+	}, testLogger())
+	if err != nil {
+		t.Fatalf("Prepare failed: %v", err)
+	}
+	defer env.Cleanup(true)
+
+	resolvedWorkDir, err := util.ResolveSymlinks(env.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolvedWorkDir == env.WorkDir {
+		t.Fatalf("workdir %s was not prepared through the link", env.WorkDir)
+	}
+	skillsDir := skillsDirPath(resolvedWorkDir, "cursor")
+	skill := filepath.Join(skillsDir, "issue-review", "SKILL.md")
+
+	task.AgentSkills[0].Content = "Refreshed."
+	task.ProjectTitle = "Refreshed"
+	reused := Reuse(ReuseParams{WorkspacesRoot: linkedRoot, WorkDir: resolvedWorkDir, Provider: "cursor", Task: task}, testLogger())
+	if reused == nil {
+		t.Fatal("Reuse returned nil")
+	}
+	var resources projectResourceFile
+	raw := readFile(t, filepath.Join(resolvedWorkDir, ".multica", "project", "resources.json"))
+	if err := json.Unmarshal([]byte(raw), &resources); err != nil || resources.ProjectTitle != task.ProjectTitle {
+		t.Fatalf("resources not refreshed: %s (%v)", raw, err)
+	}
+
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		t.Fatalf("read skills dir: %v", err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) != 1 || names[0] != "issue-review" {
+		t.Fatalf("skills dir = %v, want exactly [issue-review]", names)
+	}
+	body, err := os.ReadFile(skill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "Refreshed.") {
+		t.Fatalf("skill was not refreshed:\n%s", body)
+	}
+
+	// An agent may replace a managed file with a link to its own draft.
+	// The manifest still owns the entry, never the draft: the replaced entry
+	// is a retained conflict, so reuse is declined and the draft is untouched.
+	draft := filepath.Join(resolvedWorkDir, "my-project", "review.md")
+	const original = "my draft\r\nwith trailing spaces  \n"
+	writeTestFile(t, draft, original)
+	if err := os.Symlink(draft, skill+".link"); err != nil {
+		t.Logf("file symlink unavailable: %v", err)
+		return
+	}
+	if err := os.Rename(skill+".link", skill); err != nil {
+		t.Fatal(err)
+	}
+	if Reuse(ReuseParams{WorkspacesRoot: linkedRoot, WorkDir: resolvedWorkDir, Provider: "cursor", Task: task}, testLogger()) != nil {
+		t.Fatal("environment with a replaced managed skill was reused")
+	}
+	if got := readFile(t, draft); got != original {
+		t.Fatalf("project draft changed: %q", got)
+	}
+}
+
 func TestReusePreservesAddedSkillFiles(t *testing.T) {
 	t.Parallel()
 	task := TaskContextForEnv{IssueID: "reuse-stray-file", AgentSkills: []SkillContextForEnv{{Name: "Issue Review", Content: "Review the issue."}}}
@@ -1322,11 +1426,11 @@ func TestInjectRuntimeConfigBackgroundTaskSafetyProviderAgnostic(t *testing.T) {
 				"ONE foreground blocking call (`gh pr checks <pr> --watch`)",
 				"persistent service handoff",
 				"running service itself is the requested deliverable",
-				"durable logs",
-				"cleanup handle such as PID/profile",
+				"stops every process it started",
+				"`multica env start <name>`",
 				"verify readiness",
 				"URL, logs, and stop instructions",
-				"survival as best-effort, not guaranteed",
+				"service stops when the run ends",
 				"Never terminate `multica` or `multica.exe` by executable name",
 				"exact child PID you started",
 				"`multica daemon status --output json`",
@@ -1375,7 +1479,7 @@ func TestInjectRuntimeConfigAvailableCommandsCoreOnly(t *testing.T) {
 		"## Available Commands",
 		"core agent loop and common issue create/update tasks",
 		"`multica <command> --help`",
-		"multica issue get <id> --output json",
+		"multica issue get <id> --compact --output json",
 		"multica issue comment list <issue-id>",
 		"multica issue create --title",
 		"multica issue update <id>",
@@ -3401,7 +3505,7 @@ func TestPrepareCodexHomeSkipsMissingFiles(t *testing.T) {
 	}
 
 	// Directory should contain task-local sessions, the model-cache config
-	// binding, and auto-generated config.toml.
+	// binding, the shared MCP login locks, and auto-generated config.toml.
 	entries, err := os.ReadDir(codexHome)
 	if err != nil {
 		t.Fatalf("failed to read codex-home: %v", err)
@@ -3422,8 +3526,11 @@ func TestPrepareCodexHomeSkipsMissingFiles(t *testing.T) {
 	if !entryNames[codexModelsCacheBindingFile] {
 		t.Error("expected models cache config binding")
 	}
+	if !entryNames["mcp-oauth-locks"] {
+		t.Error("expected the shared MCP login lock directory")
+	}
 	for name := range entryNames {
-		if name != "sessions" && name != "config.toml" && name != "plugins" && name != codexModelsCacheBindingFile {
+		if name != "sessions" && name != "config.toml" && name != "plugins" && name != codexModelsCacheBindingFile && name != "mcp-oauth-locks" {
 			t.Errorf("unexpected entry: %s", name)
 		}
 	}

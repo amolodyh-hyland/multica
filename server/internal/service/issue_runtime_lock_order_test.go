@@ -71,7 +71,11 @@ func TestIssueRuntimeWakeupConfigurationRecoveryTeardownLockOrder(t *testing.T) 
 				}
 				defer tx.Rollback(context.Background())
 				q := db.New(tx)
-				_, err = TeardownRuntime(ctx, q, util.MustParseUUID(f.runtimeID), RuntimeTeardownOptions{CancelNonTerminalTasks: true})
+				var target RuntimeTeardown
+				target, err = LockRuntimeTeardown(ctx, q, util.MustParseUUID(f.runtimeID))
+				if err == nil {
+					_, err = TeardownRuntime(ctx, q, target, RuntimeTeardownOptions{CancelNonTerminalTasks: true})
+				}
 				if err == nil {
 					err = q.DeleteAgentRuntime(ctx, util.MustParseUUID(f.runtimeID))
 				}
@@ -157,10 +161,8 @@ func TestIssueRuntimeFailureRetryConcurrentTeardown(t *testing.T) {
 	}
 	defer teardownTx.Rollback(context.Background())
 	qtx, runtimeID := db.New(teardownTx), util.MustParseUUID(f.runtimeID)
-	if _, err := qtx.LockAgentRuntime(ctx, runtimeID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := qtx.ListUserAgentsByRuntimeForUpdate(ctx, runtimeID); err != nil {
+	target, err := LockRuntimeTeardown(ctx, qtx, runtimeID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	svc.Queries, svc.TxStarter = db.New(failureConn), failureConn
@@ -180,7 +182,7 @@ func TestIssueRuntimeFailureRetryConcurrentTeardown(t *testing.T) {
 	}
 	var teardownErr error
 	if setupErr == nil {
-		_, teardownErr = TeardownRuntime(ctx, qtx, runtimeID, RuntimeTeardownOptions{CancelNonTerminalTasks: true})
+		_, teardownErr = TeardownRuntime(ctx, qtx, target, RuntimeTeardownOptions{CancelNonTerminalTasks: true})
 		if teardownErr == nil {
 			teardownErr = qtx.DeleteAgentRuntime(ctx, runtimeID)
 		}
@@ -351,7 +353,11 @@ func TestIssueRuntimeOverrideSwitchConcurrentTeardown(t *testing.T) {
 		}
 		defer tx.Rollback(context.Background())
 		q := db.New(tx)
-		_, err = TeardownRuntime(ctx, q, util.MustParseUUID(f.runtimeID), RuntimeTeardownOptions{CancelNonTerminalTasks: true})
+		var target RuntimeTeardown
+		target, err = LockRuntimeTeardown(ctx, q, util.MustParseUUID(f.runtimeID))
+		if err == nil {
+			_, err = TeardownRuntime(ctx, q, target, RuntimeTeardownOptions{CancelNonTerminalTasks: true})
+		}
 		if err == nil {
 			err = q.DeleteAgentRuntime(ctx, util.MustParseUUID(f.runtimeID))
 		}

@@ -166,6 +166,7 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 					ctx = context.WithValue(ctx, ctxKeyDaemonAuthPath, DaemonAuthPathDaemonToken)
 					ctx = context.WithValue(ctx, ctxKeyDaemonTokenHash, hash)
 					ctx = WithDaemonTokenOwnerID(ctx, id.OwnerID)
+					ctx = WithPrincipal(ctx, daemonTokenPrincipal(id))
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
@@ -220,6 +221,7 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 				ctx = context.WithValue(ctx, ctxKeyDaemonAuthPath, DaemonAuthPathDaemonToken)
 				ctx = context.WithValue(ctx, ctxKeyDaemonTokenHash, hash)
 				ctx = WithDaemonTokenOwnerID(ctx, identity.OwnerID)
+				ctx = WithPrincipal(ctx, daemonTokenPrincipal(identity))
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
@@ -241,6 +243,7 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 				r.Header.Set("X-User-ID", pat.UserID)
 				ctx := context.WithValue(r.Context(), ctxKeyDaemonAuthPath, DaemonAuthPathPAT)
 				ctx = WithPersonalAccessToken(ctx, pat)
+				ctx = WithPrincipal(ctx, patPrincipal(pat))
 				ctx = WithAuthCredential(ctx, AuthCredential{Kind: AuthCredentialPersonalAccess, Scopes: pat.Scopes})
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
@@ -275,8 +278,20 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 			}
 			r.Header.Set("X-User-ID", sub)
 			ctx := context.WithValue(r.Context(), ctxKeyDaemonAuthPath, DaemonAuthPathJWT)
+			ctx = WithPrincipal(ctx, sessionPrincipal(claims, false))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
+	}
+}
+
+// daemonTokenPrincipal describes a request authenticated by an mdt_ daemon
+// token, referenced by the daemon it was issued to.
+func daemonTokenPrincipal(id auth.DaemonTokenIdentity) Principal {
+	return Principal{
+		CredentialType: CredentialDaemonToken,
+		CredentialRef:  id.DaemonID,
+		UserID:         id.OwnerID,
+		DaemonID:       id.DaemonID,
 	}
 }
 

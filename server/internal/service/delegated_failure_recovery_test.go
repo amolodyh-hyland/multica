@@ -1400,11 +1400,9 @@ func TestDelegatedFailureRecoveryConcurrentRuntimeTeardownPreservesOverrideSigna
 	defer teardownTx.Rollback(context.Background())
 	qtx := db.New(teardownTx)
 	runtimeID := util.MustParseUUID(f.runtimeID)
-	if _, err := qtx.LockAgentRuntime(ctx, runtimeID); err != nil {
-		t.Fatal(err)
-	}
-	if agents, err := qtx.ListUserAgentsByRuntimeForUpdate(ctx, runtimeID); err != nil || len(agents) != 2 {
-		t.Fatalf("lock profiles count=%d error=%v", len(agents), err)
+	target, err := LockRuntimeTeardown(ctx, qtx, runtimeID)
+	if err != nil || len(target.UserAgents) != 2 {
+		t.Fatalf("lock profiles count=%d error=%v", len(target.UserAgents), err)
 	}
 	recoveryConn, err := f.pool.Acquire(ctx)
 	if err != nil {
@@ -1427,7 +1425,7 @@ func TestDelegatedFailureRecoveryConcurrentRuntimeTeardownPreservesOverrideSigna
 		t.Fatal(err)
 	}
 	teardownDone := make(chan error, 1)
-	_, err = TeardownRuntime(ctx, qtx, runtimeID, RuntimeTeardownOptions{CancelNonTerminalTasks: true})
+	_, err = TeardownRuntime(ctx, qtx, target, RuntimeTeardownOptions{CancelNonTerminalTasks: true})
 	if err == nil {
 		err = qtx.DeleteAgentRuntime(ctx, runtimeID)
 	}
@@ -1475,7 +1473,7 @@ func TestDelegatedFailureRecoveryKeepsSquadUsage(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		f.pool.Exec(context.Background(), `DELETE FROM squad_member WHERE squad_id = $1`, squadID)
-		f.pool.Exec(context.Background(), `DELETE FROM squad WHERE id = $1`, squadID)
+		f.pool.Exec(context.Background(), dbfx.DeleteSquadByID, squadID)
 	})
 	if _, err := f.pool.Exec(ctx, `INSERT INTO squad_member (squad_id, member_type, member_id) VALUES ($1, 'agent', $2)`, squadID, f.coordinator); err != nil {
 		t.Fatalf("seed squad member: %v", err)

@@ -28,7 +28,8 @@ export type DeepLink =
   | { kind: "auth-token"; token: string; nonce: string | null }
   /** `multica://invite/<invitationId>` — "Open in desktop app" on the web invite page. */
   | { kind: "invite"; invitationId: string }
-  | { kind: "web-issue" | "web-chat"; url: string }
+  /** `multica://open/{issue,chat,project,doc,settings}?url=<web url>` — a web link handed to the app. */
+  | { kind: "web-url"; url: string }
   /** `multica://<slug>/issues/<id>` — a single issue in a specific workspace. */
   | { kind: "issue"; slug: string; issueId: string };
 
@@ -39,6 +40,9 @@ export type DeepLink =
  * than forwarded to the renderer as a route.
  */
 const WORKSPACE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** `multica://open/<path>?url=…` destinations the renderer resolves from a web URL. */
+const WEB_URL_PATHS: ReadonlySet<string> = new Set(["/issue", "/chat", "/project", "/doc", "/settings"]);
 
 function decodeSegment(segment: string): string | null {
   try {
@@ -86,8 +90,8 @@ export function parseDeepLink(url: string): DeepLink | null {
     return invitationId ? { kind: "invite", invitationId } : null;
   }
 
-  if (host === "open" && (parsed.pathname === "/issue" || parsed.pathname === "/chat")) {
-    return { kind: parsed.pathname === "/issue" ? "web-issue" : "web-chat", url };
+  if (host === "open" && WEB_URL_PATHS.has(parsed.pathname)) {
+    return { kind: "web-url", url };
   }
 
   // Workspace-scoped destinations. Only issue detail is supported today; the

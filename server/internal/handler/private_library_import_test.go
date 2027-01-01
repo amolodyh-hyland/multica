@@ -341,7 +341,11 @@ func TestPrivateLibraryImportDependencyLocksPrecedeTask(t *testing.T) {
 				t.Fatal("import did not wait on its dependency")
 			}
 			if operation == "runtime teardown" {
-				if _, err := service.TeardownRuntime(ctx, q, parseUUID(b.RuntimeID), service.RuntimeTeardownOptions{CancelNonTerminalTasks: true}); err != nil {
+				target, err := service.LockRuntimeTeardown(ctx, q, parseUUID(b.RuntimeID))
+				if err != nil {
+					t.Fatalf("lock runtime teardown while import waits: %v", err)
+				}
+				if _, err := service.TeardownRuntime(ctx, q, target, service.RuntimeTeardownOptions{CancelNonTerminalTasks: true}); err != nil {
 					t.Fatalf("teardown while import waits: %v", err)
 				}
 			} else {

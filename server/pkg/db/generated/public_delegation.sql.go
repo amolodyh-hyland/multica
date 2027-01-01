@@ -398,7 +398,7 @@ func (q *Queries) LockPublicDelegationInvocationTargets(ctx context.Context, age
 }
 
 const lockPublicDelegationMember = `-- name: LockPublicDelegationMember :one
-SELECT id, workspace_id, user_id, role, created_at, pinned_at FROM member WHERE workspace_id = $1 AND user_id = $2 FOR SHARE
+SELECT id, workspace_id, user_id, role, created_at, pinned_at, join_source, join_source_id, invited_by FROM member WHERE workspace_id = $1 AND user_id = $2 FOR SHARE
 `
 
 type LockPublicDelegationMemberParams struct {
@@ -416,6 +416,9 @@ func (q *Queries) LockPublicDelegationMember(ctx context.Context, arg LockPublic
 		&i.Role,
 		&i.CreatedAt,
 		&i.PinnedAt,
+		&i.JoinSource,
+		&i.JoinSourceID,
+		&i.InvitedBy,
 	)
 	return i, err
 }

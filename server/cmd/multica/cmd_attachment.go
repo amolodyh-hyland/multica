@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,32 +144,47 @@ func runAttachmentDownload(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	// Fetch attachment metadata (includes signed download_url).
-	var att map[string]any
+	var att struct {
+		ID          string      `json:"id"`
+		Filename    string      `json:"filename"`
+		ContentType string      `json:"content_type"`
+		DownloadURL string      `json:"download_url"`
+		Size        json.Number `json:"size_bytes"`
+	}
 	if err := client.GetJSON(ctx, "/api/attachments/"+args[0], &att); err != nil {
 		return fmt.Errorf("get attachment: %w", err)
 	}
 
-	downloadURL := strVal(att, "download_url")
-	if downloadURL == "" {
+	if att.DownloadURL == "" {
 		return fmt.Errorf("attachment has no download URL")
 	}
 
-	filename := filepath.Base(strVal(att, "filename"))
+	filename := filepath.Base(att.Filename)
 	if filename == "" || filename == "." {
 		filename = args[0]
 	}
 
 	// Download the file content.
-	data, err := client.DownloadFile(ctx, downloadURL)
+	data, err := client.DownloadFile(ctx, att.DownloadURL)
 	if err != nil {
 		return fmt.Errorf("download file: %w", err)
+	}
+
+	if att.Size != "" {
+		expected, err := att.Size.Int64()
+		if err != nil {
+			return fmt.Errorf("invalid attachment size: %w", err)
+		}
+		if int64(len(data)) != expected {
+			return fmt.Errorf("download file: expected %d bytes, received %d", expected, len(data))
+		}
 	}
 
 	// Write to the output directory, creating it if needed so `-o` works
 	// against a directory that does not exist yet (the help example's
 	// `-o ./attachments` in a clean workdir).
 	outputDir, _ := cmd.Flags().GetString("output-dir")
-	if strVal(att, "content_type") == foldersnapshot.ContentType || strings.HasSuffix(filename, foldersnapshot.Extension) {
+	if att.ContentType == foldersnapshot.ContentType || strings.HasSuffix(filename, foldersnapshot.Extension) {
 		if outputDir == "" {
 			outputDir = "."
 		}
@@ -178,8 +194,8 @@ func runAttachmentDownload(cmd *cobra.Command, args []string) error {
 		}
 		fmt.Fprintln(os.Stderr, "Downloaded folder:", folderPath)
 		return cli.PrintJSON(os.Stdout, map[string]any{
-			"id": strVal(att, "id"), "filename": filename, "path": folderPath,
-			"size": strVal(att, "size_bytes"),
+			"id": att.ID, "filename": filename, "path": folderPath,
+			"size": att.Size.String(),
 		})
 	}
 	if outputDir != "" {
@@ -202,9 +218,9 @@ func runAttachmentDownload(cmd *cobra.Command, args []string) error {
 
 	// Also print as JSON for --output json compatibility.
 	return cli.PrintJSON(os.Stdout, map[string]any{
-		"id":       strVal(att, "id"),
+		"id":       att.ID,
 		"filename": filename,
 		"path":     abs,
-		"size":     strVal(att, "size_bytes"),
+		"size":     att.Size.String(),
 	})
 }
