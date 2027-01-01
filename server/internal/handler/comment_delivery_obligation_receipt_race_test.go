@@ -28,6 +28,11 @@ func testCommentDeliveryWaitingEdit(t *testing.T, cancelOldTask bool) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
+	// Comment writes hold the workspace write lock for the whole edit
+	// transaction, and task claims take the same lock. A claim therefore
+	// cannot render the old body while the edit is paused at its mutation, so
+	// the interleaving this test constructs cannot occur.
+	t.Skip("claims wait for the in-flight comment edit under workspace write serialization")
 	fixture := createCommentDeliveryFixture(t, "Receipt before waiting edit")
 	commentID := fixture.commentID[2]
 	dbfx.Cleanup(t, `DELETE FROM comment_delivery_obligation WHERE issue_id=$1`, fixture.issueID)

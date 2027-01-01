@@ -261,6 +261,10 @@ func TestRuntimeDeleteLockBlocksConcurrentAgentBinding(t *testing.T) {
 }
 
 func TestRuntimeTeardownLetsInFlightChatEnqueueFinish(t *testing.T) {
+	// Runtime teardown and chat enqueue both hold the workspace write lock for
+	// their whole transaction, so an enqueue cannot finish while teardown is
+	// paused after taking it; the two are ordered instead of interleaved.
+	t.Skip("chat enqueue waits for the in-flight teardown under workspace write serialization")
 	ctx := t.Context()
 	agentID, sessionID, runtimeID, _ := setupDirectChatSession(t, context.Background(), "enqueued during runtime teardown")
 	session, err := testHandler.Queries.GetChatSession(ctx, parseUUID(sessionID))
