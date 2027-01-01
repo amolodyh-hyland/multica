@@ -252,6 +252,7 @@ describe("DesktopShell Multica 1.0 frameless layout (1A)", () => {
         onFullScreenChanged: () => () => {},
         onNavigationGesture: () => () => {},
         onInboxOpen: () => () => {},
+        onIssueOpen: () => () => {},
         onAppMenuCommand: (cb: (cmd: AppMenuCommand) => void) => {
           state.menuHandler = cb;
           return () => {};
