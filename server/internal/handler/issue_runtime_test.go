@@ -360,6 +360,29 @@ func TestIssueRuntimeAdmissionUsesOverrideBeforeDefault(t *testing.T) {
 	}
 }
 
+// A comment delivery replayed from its durable obligation must honour the
+// issue runtime override too, not only the agent's default runtime.
+func TestClaimedCommentDeliveryUsesIssueRuntimeOverride(t *testing.T) {
+	old := dbfx.Runtime(t, "claimed delivery default")
+	target := dbfx.Runtime(t, "claimed delivery override")
+	profile := dbfx.Agent(t, "claimed delivery profile", old)
+	issue := dbfx.Issue(t, "claimed delivery override issue", testutil.Cols{"assignee_type": "agent", "assignee_id": profile, "status": "in_progress"})
+	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id=$1`, issue)
+	dbfx.Cleanup(t, `DELETE FROM issue_runtime_override WHERE issue_id=$1`, issue)
+	dbfx.Cleanup(t, `DELETE FROM comment_delivery_obligation WHERE issue_id=$1`, issue)
+	setIssueRuntime(t, testHandler, issue, profile, target, http.StatusOK)
+	dbfx.Exec(t, `UPDATE agent SET runtime_id=NULL WHERE id=$1`, profile)
+	comment := dbfx.Comment(t, issue, "Please continue this issue")
+	dbfx.Exec(t, `INSERT INTO comment_delivery_obligation (workspace_id, issue_id, comment_id, agent_id, comment_revision, comment_content, input_updated_at, actor_type, actor_id, next_attempt_at)
+		SELECT workspace_id, issue_id, id, $2, revision, content, updated_at, author_type, author_id, '-infinity' FROM comment WHERE id=$1`, comment, profile)
+	if err := testHandler.DrainCommentDeliveryObligations(t.Context(), 50); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued' AND runtime_id=$3 AND runtime_override_id=$3`, issue, profile, target); n != 1 {
+		t.Fatalf("replayed delivery queued %d runs on the override runtime, want 1", n)
+	}
+}
+
 func TestIssueRuntimeRetryRacingProfileSwitchUsesCurrentBinding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
