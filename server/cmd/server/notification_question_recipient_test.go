@@ -546,14 +546,17 @@ func TestAgentQuestionRecipient_AnswerTakenBack(t *testing.T) {
 		go func() { defer close(done); status, answerErr = answer(question.ID) }()
 		waitBlockedBy(t, pid)
 
-		fx.publish(question)
-		fx.wantOnlyQuestion(t, question.IssueID)
-		wantAnnounced(t)
+		// The answer holds its workspace's write prefix while the start waits,
+		// so the cards are written once it settles, never while it holds the
+		// question closed.
+		published := make(chan struct{})
+		go func() { defer close(published); fx.publish(question) }()
 
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatalf("release the start: %v", err)
 		}
 		<-done
+		<-published
 		wantTakenBack(t, question.ID, status, answerErr)
 		fx.wantOnlyQuestion(t, question.IssueID, fx.ann, fx.ben)
 		wantAnnounced(t, fx.ann, fx.ben)
